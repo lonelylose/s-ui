@@ -1,4 +1,11 @@
 # S-UI
+> [!IMPORTANT]
+> **Unofficial hardened fork** of [alireza0/s-ui](https://github.com/alireza0/s-ui), modified since 2026-10-29.
+> It runs the panel as an unprivileged `s-ui` user inside a systemd sandbox, keeps certificates in `/etc/s-ui/cert`,
+> and fixes a few migration and backup issues. Every change to upstream files is listed in [docs/fork/PATCHES.md](docs/fork/PATCHES.md).
+> Maintained for personal use, with no support promised. No release has been published from this fork yet,
+> so the install commands below still refer to upstream.
+
 **An Advanced Web Panel • Built on SagerNet/Sing-Box**
 
 ![](https://img.shields.io/github/v/release/alireza0/s-ui.svg)
