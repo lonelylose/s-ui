@@ -11,10 +11,13 @@ Base: upstream tag `v1.6.6`. Branch: `hardened`.
 | P2 | `database/backup.go`, `database/db.go`, `database/backup_test.go` | The backup scratch DB is created next to the open database, not next to the binary. Under `ProtectSystem=strict`, the binary's directory is read-only. | Done | Not yet |
 | P3 | `service/setting.go`, `service/setting_test.go` | Saving `webCertFile`/`webKeyFile` (and the `sub*` pair) now loads the key pair as the running process first. Before this, a pair the service user could not read only failed at the next restart, and the panel did not come back. | Done | Not yet |
 | P4 | `s-ui.service`, `install.sh`, `s-ui.sh` | The unit runs as user `s-ui` with only `CAP_NET_BIND_SERVICE` and a strict sandbox. Every CLI call goes through `sui_cli`, which uses `runuser`. Certificates live in `/etc/s-ui/cert`, and uninstall keeps them. Releases come from `SUI_REPO`. | Done (fork-specific) | Partly upstreamable |
+| P8 | `install.sh`, `s-ui.sh` | `install.sh` installs `sui-update` to `/usr/local/sbin` and the release trust anchor to `/etc/s-ui/release-signers` (an existing one is kept). It also accepts `SUI_LOCAL_DIR` to install from local release files. The menu's update and custom-version entries call `sui-update` when it is installed. | Done (fork-specific) | No |
 | P6 | `cmd/migration/main.go`, `cmd/migration/main_test.go` | `parseVersion` reads only the first three components, so the four-part fork version `1.6.6.1` compares as `1.6.6`. | Done | Low priority |
 | P7 | `cmd/migration/main.go`, `cmd/migration/migrate_db_test.go` | Fixes a missing `version` row (left by a settings reset before 1.6.1). With that row gone, upstream replays the pre-1.2 migration, which drops inbounds, outbounds and endpoints and rebuilds them from a leftover `bin/config.json`. The fork now only replays it when those tables hold no data. | Done | Not yet |
 
-Fork-only files (never conflict with upstream): `docs/fork/`, `packaging/hardened/`.
+Fork-only files (never conflict with upstream): `docs/fork/`, `packaging/hardened/`, `.github/workflows/fork-*.yml`, `.gitattributes`.
+
+Upstream's `release.yml` and `docker.yml` are disabled in the repository's Actions settings, not deleted, so merges stay clean.
 
 ## Verification (2026-10-29)
 

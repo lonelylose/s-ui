@@ -2,7 +2,7 @@
 
 > **日期**：2026-10-29（同日修订：确定公开发布、默认 capability、不做 Docker；补充版本差异与迁移风险；开始实施）
 > **基线**：评估基于上游 `main` @ `9f5d7f6`（v1.6.6 之后，含 #1298「面板内一键升级」）。**Fork 分支 `hardened` 从 tag `v1.6.6` 拉出**（只跟上游 release tag），所以 #1298 还不在分支里，P1/P1b 等上游发版后再打。
-> **状态**：P2、P3、P4、P6、P7 已在 `hardened` 分支实现，进度见 [PATCHES.md](PATCHES.md)。本文件位于 Fork 专属目录 `docs/fork/`，上游没有这个目录，同步时不会冲突。
+> **状态**：P2、P3、P4、P6、P7、P8 已在 `hardened` 分支实现，进度见 [PATCHES.md](PATCHES.md)。第 4、5 节的 `sui-update`、`fork-release.yml`、`fork-ci.yml`、`fork-upstream-sync.yml` 已于 2026-10-29 实现，实现与设计的差异见 5.5。本文件位于 Fork 专属目录 `docs/fork/`，上游没有这个目录，同步时不会冲突。
 > **公开约定**：本仓库计划公开。具体节点清单、IP、域名、端口和拓扑**不进本仓库**，统一放在私有运维仓库。
 
 ---
@@ -207,27 +207,38 @@ Go 层已经满足要求：路径完全由配置决定，而且支持热加载�
 | **B. 面板只提醒，执行交给 root 侧的 `sui-update`，由控制机下发** | **✓ 采用**。Go 改动极小（P1、P1b）；签名校验集中在一个地方；多节点按金丝雀顺序推进比逐台点按钮更安全 |
 | C. 面板写请求文件，由 root 的 `.path` unit 触发 `sui-update` | 等 B 稳定后再看。它需要 Fork 前端仓库，会带来额外的维护负担 |
 
-**`sui-update` 流程**（随 release 分发，路径 `/usr/local/sbin/sui-update`，`root 0755`）：
+**`sui-update` 流程**（实现：`packaging/hardened/sui-update`，随 release 分发，装到 `/usr/local/sbin/sui-update`，`root 0755`）：
 
 ```text
-sui-update [--version v1.6.6.1] [--binary-only] [--dry-run] [--no-restart]
- 1. 读取 /etc/s-ui/update.conf（RELEASE_BASE）和 /etc/s-ui/release-signers
- 2. 下载 SHA256SUMS 和 SHA256SUMS.sig，校验签名：
-      ssh-keygen -Y verify -f /etc/s-ui/release-signers -I release@sui-fork \
-                 -n s-ui-release -s SHA256SUMS.sig < SHA256SUMS
- 3. 下载 tarball，用 sha256sum 和已签名清单比对
- 4. 解包到 /usr/local/s-ui/.staging（root 0700）；执行 .staging/sui -v，确认版本号
- 5. 迁移前检查（7.1）：如果目标是官方版本，且 bin/config.json 存在、DB 又缺少 version 行，
-    中止并提示人工处理（Fork 版本有 P7，不需要拦截）
- 6. systemctl stop s-ui；把 db/s-ui.db* 冷备份到 /var/backups/s-ui/<ts>/
- 7. 保留旧二进制为 sui.prev，装上新的 sui 和 s-ui.sh。没有 --binary-only 时，同时安装主 unit
-    和默认能力档案（不碰节点上已有的 drop-in）。然后以服务的运行身份执行 sui migrate
-    （有 s-ui 用户就用 runuser），再 daemon-reload 并启动
- 8. 60 秒健康检查：is-active、NRestarts 没有增加、sui healthcheck、端口探测
- 9. 任一项失败就自动回滚：恢复 sui.prev、DB 备份和原来的 unit，返回非 0 退出码
+sui-update [--version v1.6.6.1] [--binary-only] [--dry-run] [--force]
+           [--from-dir DIR] [--health-wait 60]
+ 1. 只支持 systemd。读取可选的 /etc/s-ui/update.conf（必须 root 所有、他人不可写；可覆盖
+    SUI_REPO、SIGNERS、BACKUP_ROOT、KEEP_BACKUPS）和 /etc/s-ui/release-signers。
+    flock 防止并发
+ 2. 下载 SHA256SUMS、SHA256SUMS.sig 和本机架构的 tarball（--from-dir 时从本地目录取，
+    给控制机推送和离线环境用，校验照做），校验签名：
+      ssh-keygen -Y verify -f /etc/s-ui/release-signers -I s-ui-hardened-release                  -n s-ui-release -s SHA256SUMS.sig < SHA256SUMS
+ 3. tarball 的 sha256 必须和已签名清单一致
+ 4. 解包到 mktemp 私有目录；执行新的 sui -v，版本号必须等于 --version
+    （同版本 + --binary-only 时什么也不做，除非 --force；--dry-run 到这里结束）
+ 5. systemctl stop s-ui；把整个 db/、旧 sui、/usr/bin/s-ui、主 unit 冷备份到
+    /var/backups/s-ui/<ts>/（0700，保留最近 5 份）
+ 6. 旧二进制另存为 sui.prev；用「写临时文件再 mv」的方式装上新的 sui、s-ui.sh、sui-update
+    和 profiles/（参考副本）。没有 --binary-only 时，再建 s-ui 用户、装主 unit、
+    建 /etc/s-ui/cert；节点上已有的 drop-in 不碰
+ 7. daemon-reload，按 unit 的 User= 确定运行身份：非 root 时先把 db/ chown 给它，
+    再以这个身份（runuser）执行 sui migrate
+ 8. 如果升级前服务在运行：启动，然后观察 --health-wait 秒：全程 is-active、NRestarts 不增加，
+    并且 sui healthcheck 至少成功一次。升级前服务是停着的，就保持停止、不做检查
+ 9. 第 6 步之后任何一步失败（含 migrate 失败、健康检查失败）都自动回滚：恢复旧二进制、
+    s-ui.sh、unit 和整个 db/（迁移只能向前），按原状态启动，返回非 0
 ```
 
-`--binary-only` 用来把「升级版本」和「切换到加固 unit」拆成两次独立变更（6.3）。签名用 OpenSSH 自带的 `ssh-keygen -Y`（需要 OpenSSH ≥8.1），节点上不用另装任何东西。
+签名数据只有 `SHA256SUMS` 一个文件，tarball 由它间接覆盖。`release-signers` 是信任锚：`install.sh` 首次安装时写入，之后 `install.sh` 和 `sui-update` 都不会覆盖它，换签名钥匙必须手工下发。签名用 OpenSSH 自带的 `ssh-keygen -Y`（需要 OpenSSH ≥8.1），节点上不用另装任何东西。
+
+H1 拦截（原设计的第 5 步）没有实现：`sui-update` 只安装 Fork 自己签名的版本，而 Fork 带 P7。官方版本上的 H1 风险靠盘点处理（7.1）。
+
+`--binary-only` 用来把「升级版本」和「切换到加固 unit」拆成两次独立变更（6.3）。
 
 ---
 
@@ -295,6 +306,40 @@ sui-update [--version v1.6.6.1] [--binary-only] [--dry-run] [--no-restart]
 - **许可证**：上游是 GPL-3.0。保留 `LICENSE`，README 开头写明「非官方加固 Fork」以及改动说明（GPL-3.0 §5a）。公开源码本身就满足源码提供义务。Go 模块路径保持 `github.com/alireza0/s-ui` 不变，以减少 diff。
 - **支持预期**：README 写明「自用维护，不承诺支持」，可以关闭 Issues。
 - 提交邮箱用 GitHub noreply 地址（本机已配置）。
+
+
+### 5.5 实现情况（2026-10-29）与维护者设置
+
+**和 5.2 设计的差异**：
+
+| 设计 | 实现 | 原因 |
+| :--- | :--- | :--- |
+| 同步用 GitHub App token | 用细粒度 PAT，放在 secret `SYNC_TOKEN` | 单人维护，App 的设置和轮换成本不值得。没有这个 secret 时只出报告，不推送 |
+| 冲突时开 `sync-conflict` issue | 让这次运行失败，报告写进运行摘要 | 这个仓库是 GitHub fork，Issues 默认关闭；定时任务失败会发邮件给维护者 |
+| 冒烟测试覆盖 G1–G3、VMess 回环、安全评分阈值 | 覆盖：运行身份、`CapEff=0x400`、二进制属主、面板登录后下载备份（G1）、root 跑 CLI 再重启后库仍归 s-ui（G3）、`sui-update` 拒绝坏签名、重装、坏版本自动回滚。`systemd-analyze security` 只打印不设阈值 | G2（`cache_file`）和入站回环要先通过 API 写配置，留到后面补 |
+| 打包 7 个架构 | 只打 amd64、arm64（都带 naive） | 自用节点只有这两种；需要时把 upstream 的 Bootlin 步骤搬过来 |
+| `releaseRepo` ldflag 门禁 | 暂不检查 | P1b 要等上游发布 #1298 |
+
+**实现文件**：
+
+- `packaging/hardened/package.sh`：CI 和发布共用的打包脚本。tarball 里是 `s-ui/{sui, s-ui.sh, s-ui.service, sui-update, release-signers, profiles/}`，属主和 mtime 固定。
+- `packaging/hardened/ci/policy-check.sh`：静态门禁。unit 的加固项、`/root/cert` 不回潮、`SUI_REPO` 指向 Fork、P2/P6/P7 的代码和测试还在、信任锚存在、`fork-*.yml` 里所有 action 都锁定到 commit SHA、没有 `releases/latest`、没有 `pull_request_target`。改坏 unit 或把 action 改回 tag 时，它确实会失败（已做变异测试）。
+- `packaging/hardened/ci/smoke.sh`：在 CI 的 systemd runner 上用 `install.sh`（`SUI_LOCAL_DIR`）安装刚构建的 tarball，再测 `sui-update`。签名用一次性钥匙，通过 `SUI_UPDATE_CONF` 指过去。**会破坏主机上的 s-ui，只能在 CI 里跑。**
+- `packaging/hardened/ci/sync-report.sh`：两个上游 tag 之间的提交、Fork 关注文件的改动、sing-box 版本、新增的迁移文件。
+- `.github/workflows/fork-ci.yml`：push 到 `main` 或 `ci/**`、PR、手动触发。`test.yml` 在 PR 上自己会跑，所以 Fork CI 只在非 PR 时调用它。
+- `.github/workflows/fork-release.yml`：只认四段式 tag，tag 必须在 `main` 上；构建前把版本写进 `config/version`；签名后用仓库里的 `release-signers` 验一遍，防止 secret 放错钥匙；生成 build provenance；用 `gh release create --verify-tag` 发正式版（不是 prerelease，这样 `releases/latest` 才找得到）。手动触发时只构建不发布。
+- `.github/workflows/fork-upstream-sync.yml`：每天 03:17 UTC。上游 tag 抓到 `refs/tags/upstream/*` 命名空间，不和 Fork 自己的 tag 混在一起。`sync/<tag>` 分支已经存在时跳过。
+
+**维护者一次性设置**（GitHub 网页上操作）：
+
+1. Settings → Environments → 新建 `release`：
+   - Required reviewers 填自己；
+   - Deployment branches and tags 只允许 tag `v*.*.*.*`；
+   - 添加 secret `SUI_RELEASE_SIGNING_KEY`，值是签名私钥文件的完整内容（公钥在 `packaging/hardened/release-signers`）。
+2. Settings → Secrets and variables → Actions → 添加 `SYNC_TOKEN`：细粒度 PAT，只授权这个仓库，Contents、Pull requests、Workflows 三项读写。
+3. Settings → Actions → General → Fork pull request workflows：要求所有外部贡献者的运行都先审批。
+4. 上游 `release.yml`、`docker.yml` 保持 Disabled（2026-10-29 已完成）。
+5. 签名私钥只放在 `release` environment 和密码管理器里，不在任何仓库或磁盘上长期保留。
 
 ---
 
