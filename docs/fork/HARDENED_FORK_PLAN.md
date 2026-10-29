@@ -2,7 +2,7 @@
 
 > **日期**：2026-10-29（同日修订：确定公开发布、默认 capability、不做 Docker；补充版本差异与迁移风险；开始实施）
 > **基线**：评估基于上游 `main` @ `9f5d7f6`（v1.6.6 之后，含 #1298「面板内一键升级」）。**Fork 分支 `hardened` 从 tag `v1.6.6` 拉出**（只跟上游 release tag），所以 #1298 还不在分支里，P1/P1b 等上游发版后再打。
-> **状态**：P2、P3、P4、P6、P7、P8 已在 `hardened` 分支实现，进度见 [PATCHES.md](PATCHES.md)。第 4、5 节的 `sui-update`、`fork-release.yml`、`fork-ci.yml`、`fork-upstream-sync.yml` 已于 2026-10-29 实现，实现与设计的差异见 5.5。本文件位于 Fork 专属目录 `docs/fork/`，上游没有这个目录，同步时不会冲突。
+> **状态**：P2、P3、P4、P6、P7、P8 已在 `hardened` 分支实现，进度见 [PATCHES.md](PATCHES.md)。第 4、5 节的 `sui-update`、`fork-release.yml`、`fork-ci.yml`、`fork-upstream-sync.yml` 已于 2026-10-29 实现，实现与设计的差异见 5.5。首个版本 `v1.6.6.1` 已于 2026-10-30 发布并独立验证（见 PATCHES.md）。本文件位于 Fork 专属目录 `docs/fork/`，上游没有这个目录，同步时不会冲突。
 > **公开约定**：本仓库计划公开。具体节点清单、IP、域名、端口和拓扑**不进本仓库**，统一放在私有运维仓库。
 
 ---

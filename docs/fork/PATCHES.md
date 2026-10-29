@@ -2,7 +2,7 @@
 
 Every change this fork makes to upstream files. Before each upstream sync, check that every entry still applies. Once upstream merges an entry, delete it here.
 
-Base: upstream tag `v1.6.6`. Branch: `hardened`.
+Base: upstream tag `v1.6.6`. Branch: `hardened` (pushed as `main`). First release: `v1.6.6.1` (2026-10-30).
 
 | ID | Upstream files | What and why | Status | Upstream PR |
 | :--- | :--- | :--- | :--- | :--- |
@@ -24,3 +24,13 @@ Upstream's `release.yml` and `docker.yml` are disabled in the repository's Actio
 - In a container on `golang:1.27-alpine` with CGO and the `test` build tags, `go test ./cmd/migration/ ./database/ ./service/` passes.
 - P7's regression test fails when the guard is removed (checked by reverting the guard by hand).
 - `bash -n install.sh s-ui.sh` passes.
+- Fork CI on GitHub (2026-10-29): upstream tests, policy check, and the systemd smoke test (install, hardening, G1, G3, `sui-update` signature rejection, reinstall, rollback) all pass.
+
+## Release v1.6.6.1 (2026-10-30)
+
+Checked independently after publishing:
+
+- `releases/latest` resolves to it; it is not a prerelease. Assets: amd64 and arm64 tarballs, `SHA256SUMS`, `SHA256SUMS.sig`.
+- `ssh-keygen -Y verify` against `packaging/hardened/release-signers` passes (key `SHA256:rwx862LxpKpsS2HpRD/x9EH/i47hhTSPjcXXgAh4m2s`), and both tarballs match `SHA256SUMS`.
+- The amd64 binary is a static x86-64 ELF with `1.6.6.1` embedded and sing-box v1.14.4. The scripts in the tarball have LF line endings.
+- A SLSA v1 provenance attestation exists for the tarball, naming `fork-release.yml` at `refs/tags/v1.6.6.1`.
