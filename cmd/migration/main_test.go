@@ -33,6 +33,11 @@ func TestCompareVersions(t *testing.T) {
 		{"v1.6.0", "1.6.0", 0},
 		{"1.6.0-rc1", "1.6.0", 0},
 
+		// Four-component versions (e.g. fork releases).
+		{"1.6.6.1", "1.6.4", 1},
+		{"1.6.6.1", "1.6.6", 0},
+		{"1.6.6.1", "1.6.7", -1},
+
 		// Garbage must sort oldest rather than panic.
 		{"not-a-version", "1.0.0", -1},
 		{"1.x.3", "1.0.0", 0},
@@ -83,5 +88,11 @@ func TestOneTwoSeriesGate(t *testing.T) {
 		if inSeries(v) {
 			t.Errorf("%q should not be treated as the 1.2 series", v)
 		}
+	}
+}
+
+func TestParseVersionFourComponents(t *testing.T) {
+	if got := parseVersion("1.6.6.1"); got != [3]int{1, 6, 6} {
+		t.Errorf("parseVersion(%q) = %v, want %v", "1.6.6.1", got, [3]int{1, 6, 6})
 	}
 }

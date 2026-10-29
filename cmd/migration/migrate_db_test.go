@@ -2,6 +2,8 @@ package migration
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/alireza0/s-ui/config"
@@ -111,6 +113,65 @@ func TestMigrateDbFrom152(t *testing.T) {
 		t.Errorf("%d per-migration flag(s) survived", flags)
 	}
 
+	version, _, err := readSetting(db, "version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version != config.GetVersion() {
+		t.Errorf("version = %q, want %q", version, config.GetVersion())
+	}
+}
+
+// A version row lost to a settings reset before 1.6.1 must not send a populated
+// database through to1_2, which would drop its tables and rebuild them from the
+// bin/config.json the original 1.1 install left beside the binary.
+func TestMigrateDbMissingVersionKeepsTables(t *testing.T) {
+	db := openLegacyDB(t)
+	// The 1.3-1.5 steps that follow expect the rest of a 1.2+ schema.
+	if err := db.AutoMigrate(&model.User{}, &model.Stats{}, &model.Changes{}); err != nil {
+		t.Fatal(err)
+	}
+	rows := []any{
+		&model.Setting{Key: "config", Value: `{"log":{"level":"info"}}`},
+		&model.Inbound{Type: "vless", Tag: "kept", Options: json.RawMessage(`{"listen_port":443}`)},
+	}
+	for _, row := range rows {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seeding %T: %v", row, err)
+		}
+	}
+	closeDB(t, db)
+
+	dir, err := filepath.Abs(filepath.Dir(os.Args[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(dir, "bin")
+	if _, err := os.Stat(binDir); err == nil {
+		t.Skip(binDir, " already exists")
+	}
+	if err := os.Mkdir(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(binDir) })
+	stale := `{"inbounds":[{"type":"socks","tag":"stale"}],"outbounds":[]}`
+	if err := os.WriteFile(filepath.Join(binDir, "config.json"), []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := MigrateDb(); err != nil {
+		t.Fatal(err)
+	}
+
+	db = reopenDB(t)
+	defer closeDB(t, db)
+	var tags []string
+	if err := db.Model(&model.Inbound{}).Pluck("tag", &tags).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) != 1 || tags[0] != "kept" {
+		t.Errorf("inbounds = %v, want [kept]", tags)
+	}
 	version, _, err := readSetting(db, "version")
 	if err != nil {
 		t.Fatal(err)

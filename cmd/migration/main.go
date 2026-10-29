@@ -57,13 +57,19 @@ func MigrateDb() error {
 
 	fmt.Println("Start migrating database...")
 
-	// Before 1.2
+	// Before 1.2. A missing version row alone does not mean a 1.1 database:
+	// before 1.6.1 `s-ui setting -reset` deleted it too. to1_2 on a newer one
+	// drops inbounds, outbounds and endpoints and rebuilds them from whatever
+	// bin/config.json the original 1.1 install left behind, so the legacy steps
+	// only run when none of those tables holds anything yet.
 	if dbVersion == "" {
-		if err := to1_1(tx); err != nil {
-			return fmt.Errorf("migration to 1.1 failed: %w", err)
-		}
-		if err := to1_2(tx); err != nil {
-			return fmt.Errorf("migration to 1.2 failed: %w", err)
+		if !hasRows(tx, "inbounds") && !hasRows(tx, "outbounds") && !hasRows(tx, "endpoints") {
+			if err := to1_1(tx); err != nil {
+				return fmt.Errorf("migration to 1.1 failed: %w", err)
+			}
+			if err := to1_2(tx); err != nil {
+				return fmt.Errorf("migration to 1.2 failed: %w", err)
+			}
 		}
 		dbVersion = "1.2"
 	}
@@ -124,6 +130,17 @@ func MigrateDb() error {
 	return nil
 }
 
+// hasRows reports whether table exists and holds at least one row. 1.1 had
+// none of the tables it is asked about; a 1.1 database only gains them, empty,
+// if a newer binary ran before the migration did.
+func hasRows(tx *gorm.DB, table string) bool {
+	if !tx.Migrator().HasTable(table) {
+		return false
+	}
+	var n int64
+	return tx.Table(table).Limit(1).Count(&n).Error == nil && n > 0
+}
+
 // setVersion records the schema version, inserting the row when it is absent.
 // A plain UPDATE affects zero rows and reports no error, so after a settings
 // reset every migrate replayed the whole legacy chain and recorded nothing.
@@ -160,9 +177,10 @@ func majorMinor(v string) (int, int) {
 	return parsed[0], parsed[1]
 }
 
-// parseVersion reads up to three numeric components. Anything unparseable
-// stops the scan and leaves the rest zero, so garbage sorts as the oldest
-// version rather than panicking.
+// parseVersion reads the first three numeric components, ignoring any
+// components beyond the third (e.g. four-component fork versions). Anything
+// unparseable stops the scan and leaves the rest zero, so garbage sorts as the
+// oldest version rather than panicking.
 func parseVersion(v string) [3]int {
 	var parsed [3]int
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
@@ -172,7 +190,10 @@ func parseVersion(v string) [3]int {
 	if v == "" {
 		return parsed
 	}
-	for i, part := range strings.SplitN(v, ".", 3) {
+	for i, part := range strings.Split(v, ".") {
+		if i >= 3 {
+			break
+		}
 		n, err := strconv.Atoi(part)
 		if err != nil {
 			return parsed
