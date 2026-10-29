@@ -6,7 +6,6 @@ import (
 	"io"
 	"mime/multipart"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -31,13 +30,12 @@ func GetDb(exclude string) ([]byte, error) {
 		}
 	}
 
-	// CreateTemp, not a hand-built timestamp: two downloads in the same period
-	// used to render the same name and delete the file from under each other.
-	dir, err := filepath.Abs(filepath.Dir(os.Args[0]))
-	if err != nil {
-		return nil, err
-	}
-	tmp, err := os.CreateTemp(dir, config.GetName()+"-backup-*.db")
+	// In the DB folder, not beside the binary: under ProtectSystem=strict it is
+	// the only writable path, and its 0700 keeps the credentials in the backup
+	// private. CreateTemp, not a hand-built timestamp: two downloads in the
+	// same period used to render the same name and delete the file from under
+	// each other.
+	tmp, err := os.CreateTemp(dbDir, config.GetName()+"-backup-*.db")
 	if err != nil {
 		return nil, err
 	}

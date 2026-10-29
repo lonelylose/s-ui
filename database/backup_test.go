@@ -162,13 +162,10 @@ func TestBackupsDoNotShareATempFile(t *testing.T) {
 	}
 }
 
-// GetDb leaves no scratch files next to the binary.
+// GetDb leaves no scratch files next to the database it works in.
 func TestBackupCleansUpAfterItself(t *testing.T) {
-	if err := InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := filepath.Abs(filepath.Dir(os.Args[0]))
-	if err != nil {
+	dir := t.TempDir()
+	if err := InitDB(filepath.Join(dir, "test.db")); err != nil {
 		t.Fatal(err)
 	}
 	before := backupTempFiles(t, dir)

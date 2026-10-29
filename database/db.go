@@ -18,6 +18,10 @@ import (
 
 var db *gorm.DB
 
+// dbDir is the folder of the open database, for scratch files that must sit
+// next to it.
+var dbDir string
+
 func initUser() error {
 	var count int64
 	err := db.Model(&model.User{}).Count(&count).Error
@@ -45,6 +49,7 @@ func OpenDB(dbPath string) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
+	dbDir = dir
 
 	var gormLogger logger.Interface
 
