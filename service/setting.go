@@ -1,6 +1,7 @@
 package service
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"os"
 	"runtime"
@@ -453,6 +454,32 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+
+	getMergedValue := func(key string) string {
+		if v, ok := settings[key]; ok {
+			return normalizeSettingValue(v)
+		}
+		var current model.Setting
+		if tx.Where("key = ?", key).Limit(1).Find(&current).Error == nil && current.Id != 0 {
+			return normalizeSettingValue(current.Value)
+		}
+		return defaultValueMap[key]
+	}
+
+	// The panel loads these at startup, so a pair the service user cannot read
+	// (e.g. under /root when running unprivileged) would otherwise only surface
+	// at the next restart, when the panel fails to come up and locks the admin
+	// out. Checked as this process, against the values the save leaves behind.
+	for _, pair := range [][2]string{{"webCertFile", "webKeyFile"}, {"subCertFile", "subKeyFile"}} {
+		cert, key := getMergedValue(pair[0]), getMergedValue(pair[1])
+		if cert == "" || key == "" {
+			continue
+		}
+		if _, err := tls.LoadX509KeyPair(cert, key); err != nil {
+			return common.NewError("unable to load ", pair[0], "/", pair[1], ": ", err)
+		}
+	}
+
 	for key, obj := range settings {
 		if protectedSettings[key] {
 			continue
