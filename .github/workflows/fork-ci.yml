@@ -1,0 +1,83 @@
+name: Fork CI
+
+# The hardened fork's gate: upstream's tests, the hardening policy, and an
+# install-and-upgrade smoke test on a real systemd host.
+on:
+  push:
+    branches:
+      - main
+      - "ci/**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "26"
+
+jobs:
+  # test.yml runs on its own for pull requests.
+  test:
+    if: ${{ github.event_name != 'pull_request' }}
+    uses: ./.github/workflows/test.yml
+
+  policy:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Policy check
+        run: bash packaging/hardened/ci/policy-check.sh
+      - name: Shell syntax
+        run: |
+          set -e
+          for f in install.sh s-ui.sh packaging/hardened/sui-update packaging/hardened/package.sh packaging/hardened/ci/*.sh; do
+            bash -n "$f"
+          done
+          command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -yq shellcheck; }
+          shellcheck -S warning packaging/hardened/sui-update packaging/hardened/package.sh packaging/hardened/ci/*.sh
+
+  smoke:
+    needs: policy
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        run: |
+          set -e
+          cd frontend
+          npm ci
+          npm run build
+          cd ..
+          mkdir -p web/html
+          cp -r frontend/dist/. web/html/
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      # The "test" profile: every protocol but naive, which needs the cronet
+      # toolchain. Good enough to exercise packaging and the service.
+      - name: Build sui
+        run: |
+          set -e
+          . ./build-tags.sh
+          TAGS=$(tags_for test)
+          LDFLAGS=$(ldflags_for test)
+          CGO_ENABLED=1 go build -ldflags="$LDFLAGS" -tags "$TAGS" -o sui main.go
+          bash packaging/hardened/package.sh sui amd64 dist
+
+      - name: Install and upgrade smoke test
+        run: sudo bash packaging/hardened/ci/smoke.sh dist

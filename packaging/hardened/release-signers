@@ -1,0 +1,3 @@
+# Keys trusted to sign SHA256SUMS of hardened s-ui releases (ssh-keygen -Y, allowed_signers format).
+# Installed once to /etc/s-ui/release-signers; sui-update never replaces it from a release.
+s-ui-hardened-release namespaces="s-ui-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIdcHghaE9e+dN4n3SvRDn0pyXauPNFwT9SlG4wqTDl4

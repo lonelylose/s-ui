@@ -1,0 +1,116 @@
+name: Fork upstream sync
+
+# Daily: when upstream publishes a new release tag (three-part, vX.Y.Z), merge it
+# into a sync/<tag> branch and open a pull request with a report of what changed
+# in the files the fork patches.
+#
+# Pushing a merge that touches .github/workflows/ and opening a PR that triggers
+# Fork CI both need a token other than GITHUB_TOKEN: a fine-grained token in the
+# secret SYNC_TOKEN, limited to this repository, with Contents, Pull requests and
+# Workflows read/write. Without it, or when the merge conflicts, the run fails
+# with the report in its summary, which notifies the maintainer by email.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-26.04
+    env:
+      UPSTREAM: https://github.com/alireza0/s-ui.git
+      HAS_SYNC_TOKEN: ${{ secrets.SYNC_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Find a new upstream release
+        id: find
+        run: |
+          set -euo pipefail
+          # Namespaced, so upstream tags never mix with the fork's own.
+          git fetch --no-tags "$UPSTREAM" '+refs/tags/v*:refs/tags/upstream/v*'
+          tags=$(git tag -l 'upstream/v*' | sed 's#^upstream/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)
+          latest=$(echo "$tags" | tail -n1)
+          if git merge-base --is-ancestor "upstream/$latest" HEAD; then
+            echo "main already contains upstream $latest"
+            exit 0
+          fi
+          base=""
+          for t in $(echo "$tags" | sort -rV); do
+            if git merge-base --is-ancestor "upstream/$t" HEAD; then base=$t; break; fi
+          done
+          [ -n "$base" ] || { echo "no upstream release is an ancestor of main" >&2; exit 1; }
+          echo "upstream $base -> $latest"
+          echo "tag=$latest" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Merge into sync branch
+        id: merge
+        if: steps.find.outputs.tag != ''
+        env:
+          TAG: ${{ steps.find.outputs.tag }}
+          BASE: ${{ steps.find.outputs.base }}
+        run: |
+          set -euo pipefail
+          branch="sync/$TAG"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "$branch already pushed; review its pull request"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config rerere.enabled true
+          bash packaging/hardened/ci/sync-report.sh "upstream/$BASE" "upstream/$TAG" > "$RUNNER_TEMP/report.md"
+          git switch -c "$branch"
+          if git merge --no-ff --no-edit -m "Merge upstream $TAG" "upstream/$TAG"; then
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo
+              echo "### Merge conflicts"
+              echo '```'
+              git diff --name-only --diff-filter=U
+              echo '```'
+              echo "Resolve locally: \`git fetch $UPSTREAM tag $TAG && git merge $TAG\`, then open the PR by hand."
+            } >> "$RUNNER_TEMP/report.md"
+            git merge --abort
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open pull request
+        if: steps.merge.outputs.merged == 'true' && env.HAS_SYNC_TOKEN == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          TAG: ${{ steps.find.outputs.tag }}
+          BRANCH: ${{ steps.merge.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git push origin "$BRANCH"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "Sync upstream $TAG" --body-file "$RUNNER_TEMP/report.md"
+
+      - name: Needs a maintainer
+        if: steps.merge.outputs.merged == 'false' || (steps.merge.outputs.merged == 'true' && env.HAS_SYNC_TOKEN != 'true')
+        env:
+          TAG: ${{ steps.find.outputs.tag }}
+        run: |
+          if [ "$HAS_SYNC_TOKEN" != true ]; then
+            echo "::error::Upstream $TAG is out; no SYNC_TOKEN to push the merge. See the run summary."
+          else
+            echo "::error::Upstream $TAG does not merge cleanly. See the run summary."
+          fi
+          exit 1

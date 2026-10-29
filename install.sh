@@ -559,7 +559,9 @@ install_s-ui() {
     local archive="$workdir/s-ui-linux-$(arch).tar.gz"
     local sums="$workdir/SHA256SUMS"
 
-    if [ $# == 0 ]; then
+    if [[ -n "${SUI_LOCAL_DIR}" ]]; then
+        last_version="${1:-local}"
+    elif [ $# == 0 ]; then
         last_version=$(curl -Ls "https://api.github.com/repos/${SUI_REPO}/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
         if [[ ! -n "$last_version" ]]; then
             echo -e "${red}$(t fetch_fail)${plain}"
@@ -575,15 +577,20 @@ install_s-ui() {
     # whole install into an unauthenticated fetch: anyone able to intercept it
     # chooses the binary that then runs as root.
     local base="https://github.com/${SUI_REPO}/releases/download/${last_version}"
-    if ! fetch "${base}/s-ui-linux-$(arch).tar.gz" "$archive"; then
+    if [[ -n "${SUI_LOCAL_DIR}" ]]; then
+        # Offline install (and CI): the release files were copied here beforehand.
+        cp "${SUI_LOCAL_DIR}/s-ui-linux-$(arch).tar.gz" "$archive" || exit 1
+        cp "${SUI_LOCAL_DIR}/SHA256SUMS" "$sums" 2>/dev/null || :
+    elif ! fetch "${base}/s-ui-linux-$(arch).tar.gz" "$archive"; then
         if [ $# == 0 ]; then
             echo -e "${red}$(t download_fail)${plain}"
         else
             printf "${red}$(t download_ver_fail)${plain}\n" "$1"
         fi
         exit 1
+    else
+        wget -q -O "$sums" "${base}/SHA256SUMS" 2>/dev/null || : # older releases have none
     fi
-    wget -q -O "$sums" "${base}/SHA256SUMS" 2>/dev/null || : # older releases have none
     verify_checksum "$archive" "$sums" || exit 1
 
     if [[ -e /usr/local/s-ui/ ]]; then
@@ -630,6 +637,15 @@ install_s-ui() {
     chmod 700 /usr/local/s-ui/db
     mkdir -p /etc/s-ui
     install -d -o root -g s-ui -m 750 /etc/s-ui/cert
+    # Later upgrades go through sui-update, which checks release signatures
+    # against this file. It is the trust anchor, so an existing one is kept.
+    if [[ -f /usr/local/s-ui/sui-update ]]; then
+        install -d -m 755 /usr/local/sbin
+        install -o root -g root -m 755 /usr/local/s-ui/sui-update /usr/local/sbin/sui-update
+    fi
+    if [[ -f /usr/local/s-ui/release-signers && ! -f /etc/s-ui/release-signers ]]; then
+        install -o root -g root -m 644 /usr/local/s-ui/release-signers /etc/s-ui/release-signers
+    fi
 
     config_after_install
     prepare_services

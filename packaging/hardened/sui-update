@@ -1,0 +1,267 @@
+#!/bin/bash
+# sui-update: install a signed release of the hardened s-ui fork, with rollback.
+#
+#   sui-update [--version v1.6.6.1] [--binary-only] [--dry-run] [--force]
+#              [--from-dir DIR] [--health-wait SECONDS]
+#
+#   --version      release tag to install (default: the latest release)
+#   --binary-only  replace the binary and the menu script, keep the current unit
+#   --dry-run      download and verify, print what would change, change nothing
+#   --force        reinstall even when the installed version is the same
+#   --from-dir     take SHA256SUMS, SHA256SUMS.sig and the tarball from a local
+#                  directory instead of GitHub (still verified)
+#   --health-wait  how long the service must stay up after the start (default 60)
+#
+# Trust: SHA256SUMS must carry an `ssh-keygen -Y` signature from a key listed in
+# /etc/s-ui/release-signers, and the tarball must match SHA256SUMS. The signers
+# file is never replaced from a release: rotating the key is a manual step.
+#
+# Settings may be overridden in /etc/s-ui/update.conf (root-owned, shell syntax):
+#   SUI_REPO=owner/s-ui  SIGNERS=/path  BACKUP_ROOT=/path  KEEP_BACKUPS=5
+set -Eeuo pipefail
+umask 077
+
+SUI_REPO=lonelylose/s-ui
+SIGNERS=/etc/s-ui/release-signers
+SIGNER_ID=s-ui-hardened-release
+NAMESPACE=s-ui-release
+BACKUP_ROOT=/var/backups/s-ui
+KEEP_BACKUPS=5
+CONF=${SUI_UPDATE_CONF:-/etc/s-ui/update.conf}
+
+SUI_DIR=/usr/local/s-ui
+DB_DIR=$SUI_DIR/db
+UNIT=/etc/systemd/system/s-ui.service
+MENU=/usr/bin/s-ui
+SELF=/usr/local/sbin/sui-update
+SUI_USER=s-ui
+
+log() { echo "sui-update: $*"; }
+die() {
+    echo "sui-update: $*" >&2
+    exit 1
+}
+
+version=""
+binary_only=0
+dry_run=0
+force=0
+from_dir=""
+health_wait=60
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --version) version=${2:?--version needs a tag}; shift 2 ;;
+    --binary-only) binary_only=1; shift ;;
+    --dry-run) dry_run=1; shift ;;
+    --force) force=1; shift ;;
+    --from-dir) from_dir=${2:?--from-dir needs a directory}; shift 2 ;;
+    --health-wait) health_wait=${2:?--health-wait needs seconds}; shift 2 ;;
+    -h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown argument: $1" ;;
+    esac
+done
+
+[ "$(id -u)" = 0 ] || die "must run as root"
+if [ -f "$CONF" ]; then
+    # Sourced as root, so only from a file nobody else can write.
+    [ "$(stat -c '%u' "$CONF")" = 0 ] || die "$CONF is not owned by root"
+    case "$(stat -c '%A' "$CONF")" in ?????w???? | ????????w?) die "$CONF is writable by others" ;; esac
+    # shellcheck disable=SC1090
+    . "$CONF"
+fi
+command -v systemctl >/dev/null && [ -d /run/systemd/system ] || die "only systemd hosts are supported"
+command -v ssh-keygen >/dev/null || die "ssh-keygen (OpenSSH >= 8.1) is required to verify releases"
+[ -s "$SIGNERS" ] || die "no trusted signers in $SIGNERS"
+[ -x "$SUI_DIR/sui" ] || die "s-ui is not installed here; use install.sh for a first install"
+
+arch() {
+    case "$(uname -m)" in
+    x86_64 | x64 | amd64) echo amd64 ;;
+    i*86 | x86) echo 386 ;;
+    armv8* | arm64 | aarch64) echo arm64 ;;
+    armv7* | arm) echo armv7 ;;
+    armv6*) echo armv6 ;;
+    armv5*) echo armv5 ;;
+    s390x) echo s390x ;;
+    *) die "unsupported architecture $(uname -m)" ;;
+    esac
+}
+
+sui_version() { "$1" -v 2>/dev/null | awk '/^S-UI Panel/ { print $NF; exit }'; }
+
+exec 9>/run/sui-update.lock
+flock -n 9 || die "another sui-update is running"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/sui-update.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+tarball="s-ui-linux-$(arch).tar.gz"
+
+# 1. Fetch.
+if [ -n "$from_dir" ]; then
+    for f in SHA256SUMS SHA256SUMS.sig "$tarball"; do
+        [ -f "$from_dir/$f" ] || die "$from_dir/$f is missing"
+        cp "$from_dir/$f" "$work/"
+    done
+else
+    if [ -z "$version" ]; then
+        version=$(curl -fsSL --proto '=https' "https://api.github.com/repos/$SUI_REPO/releases/latest" |
+            sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)
+        [ -n "$version" ] || die "could not find the latest release of $SUI_REPO"
+    fi
+    base="https://github.com/$SUI_REPO/releases/download/$version"
+    for f in SHA256SUMS SHA256SUMS.sig "$tarball"; do
+        curl -fsSL --proto '=https' --retry 3 -o "$work/$f" "$base/$f" || die "download failed: $base/$f"
+    done
+fi
+
+# 2. Verify: the signature covers SHA256SUMS, SHA256SUMS covers the tarball.
+ssh-keygen -Y verify -f "$SIGNERS" -I "$SIGNER_ID" -n "$NAMESPACE" \
+    -s "$work/SHA256SUMS.sig" <"$work/SHA256SUMS" >/dev/null ||
+    die "SHA256SUMS signature does not verify against $SIGNERS; refusing to install"
+expected=$(awk -v f="$tarball" '$2 == f || $2 == "*" f { print $1; exit }' "$work/SHA256SUMS")
+[ -n "$expected" ] || die "$tarball is not listed in SHA256SUMS"
+actual=$(sha256sum "$work/$tarball" | awk '{ print $1 }')
+[ "$expected" = "$actual" ] || die "$tarball does not match the signed SHA256SUMS"
+log "signature and checksum OK"
+
+# 3. Unpack and check what we got.
+mkdir "$work/x"
+tar -xzf "$work/$tarball" -C "$work/x" --no-same-owner
+new="$work/x/s-ui"
+for f in sui s-ui.sh s-ui.service; do
+    [ -f "$new/$f" ] || die "$f is missing from $tarball"
+done
+chmod 755 "$new/sui"
+new_ver=$(sui_version "$new/sui")
+[ -n "$new_ver" ] || die "the new binary does not run on this host"
+if [ -n "$version" ] && [ "$new_ver" != "${version#v}" ]; then
+    die "the binary reports version $new_ver, expected ${version#v}"
+fi
+cur_ver=$(sui_version "$SUI_DIR/sui" || true)
+
+if [ "$cur_ver" = "$new_ver" ] && [ $binary_only = 1 ] && [ $force = 0 ]; then
+    log "already at $new_ver; nothing to do (use --force to reinstall)"
+    exit 0
+fi
+
+mode="binary and hardened unit"
+[ $binary_only = 1 ] && mode="binary only, unit unchanged"
+log "${cur_ver:-unknown} -> $new_ver ($mode)"
+if [ $dry_run = 1 ]; then
+    log "dry run: nothing changed"
+    exit 0
+fi
+
+# 4. Back up, then change.
+ts=$(date +%Y%m%d-%H%M%S)
+bk="$BACKUP_ROOT/$ts"
+install -d -m 700 "$BACKUP_ROOT" "$bk"
+was_active=$(systemctl is-active s-ui 2>/dev/null || true)
+systemctl stop s-ui 2>/dev/null || true
+
+cp -a "$DB_DIR" "$bk/db"
+cp -a "$SUI_DIR/sui" "$bk/sui"
+[ -f "$MENU" ] && cp -a "$MENU" "$bk/s-ui.sh"
+[ -f "$UNIT" ] && cp -a "$UNIT" "$bk/s-ui.service"
+log "backup in $bk"
+
+rollback() {
+    trap - ERR
+    set +e
+    echo "sui-update: FAILED, rolling back to ${cur_ver:-the previous version}" >&2
+    systemctl stop s-ui 2>/dev/null || true
+    install -o root -g root -m 755 "$bk/sui" "$SUI_DIR/.sui.rollback" && mv -f "$SUI_DIR/.sui.rollback" "$SUI_DIR/sui"
+    [ -f "$bk/s-ui.sh" ] && install -m 755 "$bk/s-ui.sh" "$MENU"
+    if [ -f "$bk/s-ui.service" ]; then
+        install -m 644 "$bk/s-ui.service" "$UNIT"
+    else
+        rm -f "$UNIT"
+    fi
+    # Migrations only move forward, so the old binary needs the old database.
+    find "$DB_DIR" -mindepth 1 -delete
+    cp -a "$bk/db/." "$DB_DIR/"
+    systemctl daemon-reload
+    if [ "$was_active" = active ]; then
+        systemctl start s-ui || true
+    fi
+    echo "sui-update: rolled back; the pre-update backup stays in $bk" >&2
+    exit 1
+}
+fail() {
+    echo "sui-update: $*" >&2
+    rollback
+}
+trap rollback ERR
+
+# A new inode each time, so a running process (including this script, which
+# bash reads as it goes) keeps the file it opened.
+put() { # put MODE SRC DST
+    install -o root -g root -m "$1" "$2" "$3.new.$$"
+    mv -f "$3.new.$$" "$3"
+}
+cp -a "$SUI_DIR/sui" "$SUI_DIR/sui.prev"
+put 755 "$new/sui" "$SUI_DIR/sui"
+put 755 "$new/s-ui.sh" "$MENU"
+[ -f "$new/sui-update" ] && put 755 "$new/sui-update" "$SELF"
+if [ -d "$new/profiles" ]; then
+    rm -rf "$SUI_DIR/profiles"
+    cp -r "$new/profiles" "$SUI_DIR/profiles"
+    chown -R root:root "$SUI_DIR/profiles"
+    chmod -R go+rX "$SUI_DIR/profiles"
+fi
+
+if [ $binary_only = 0 ]; then
+    if ! id -u "$SUI_USER" >/dev/null 2>&1; then
+        nologin=/usr/sbin/nologin
+        [ -x "$nologin" ] || nologin=/sbin/nologin
+        useradd --system --no-create-home --home-dir /nonexistent --shell "$nologin" "$SUI_USER"
+    fi
+    put 644 "$new/s-ui.service" "$UNIT"
+    chown root:root "$SUI_DIR"
+    chmod 755 "$SUI_DIR"
+    chmod 700 "$DB_DIR"
+    install -d -o root -g "$SUI_USER" -m 750 /etc/s-ui/cert
+fi
+systemctl daemon-reload
+
+# 5. Migrate as whoever the service runs as, so the files stay theirs.
+run_user=$(systemctl show -p User --value s-ui)
+[ -n "$run_user" ] || run_user=root
+as_service_user() {
+    if [ "$run_user" = root ]; then
+        SUI_DB_FOLDER="$DB_DIR" "$@"
+    else
+        runuser -u "$run_user" -- env SUI_DB_FOLDER="$DB_DIR" "$@"
+    fi
+}
+[ "$run_user" = root ] || chown -hR "$run_user:" "$DB_DIR"
+# No subshells from here on: they inherit the ERR trap and would roll back twice.
+cd "$DB_DIR"
+as_service_user "$SUI_DIR/sui" migrate
+cd /
+
+# 6. Start and watch.
+if [ "$was_active" != active ]; then
+    log "s-ui was not running before; left stopped, so it was not health-checked"
+else
+    systemctl start s-ui
+    restarts=$(systemctl show -p NRestarts --value s-ui)
+    healthy=0
+    end=$((SECONDS + health_wait))
+    while [ $SECONDS -lt "$end" ]; do
+        sleep 2
+        systemctl is-active --quiet s-ui || fail "s-ui is not active"
+        [ "$(systemctl show -p NRestarts --value s-ui)" = "$restarts" ] || fail "s-ui restarted"
+        if [ $healthy = 0 ] && as_service_user "$SUI_DIR/sui" healthcheck >/dev/null 2>&1; then
+            healthy=1
+        fi
+    done
+    [ $healthy = 1 ] || fail "the panel never answered its health check"
+    log "s-ui stayed up for ${health_wait}s and the panel answers"
+fi
+trap - ERR
+
+# 7. Keep the newest backups only; each holds a full copy of the database.
+find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name '20*' | sort | head -n -"$KEEP_BACKUPS" |
+    while read -r old; do rm -rf "$old"; done
+log "updated to $new_ver"

@@ -121,7 +121,12 @@ update() {
         fi
         return 0
     fi
-    bash <(curl -Ls https://raw.githubusercontent.com/${SUI_REPO}/main/install.sh)
+    # sui-update checks the release signature and rolls back on failure.
+    if [[ -x /usr/local/sbin/sui-update ]]; then
+        /usr/local/sbin/sui-update
+    else
+        bash <(curl -Ls https://raw.githubusercontent.com/${SUI_REPO}/main/install.sh)
+    fi
     if [[ $? == 0 ]]; then
         LOGI "Update is complete, Panel has automatically restarted "
         exit 0
@@ -135,6 +140,11 @@ custom_version() {
     if [ -z "$panel_version" ]; then
         echo "Panel version cannot be empty. Exiting."
     exit 1
+    fi
+
+    if [[ -x /usr/local/sbin/sui-update ]]; then
+        /usr/local/sbin/sui-update --version "v${panel_version#v}"
+        return $?
     fi
 
     download_link="https://raw.githubusercontent.com/${SUI_REPO}/main/install.sh"
