@@ -1,11 +1,19 @@
 [Unit]
-Description=s-ui Service
-After=network.target
-Wants=network.target
+Description=s-ui Service (hardened fork)
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/usr/local/s-ui/
+User=s-ui
+Group=s-ui
+Environment=SUI_DB_FOLDER=/usr/local/s-ui/db
+
+# sing-box resolves relative paths such as cache_file's default cache.db against the working directory
+WorkingDirectory=/usr/local/s-ui/db
+
+# ExecStartPre with "+": runs as root outside the sandbox and repairs db files a root-run CLI left root-owned
+ExecStartPre=+/bin/chown -hR s-ui:s-ui /usr/local/s-ui/db
 ExecStart=/usr/local/s-ui/sui
 Restart=on-failure
 RestartSec=10s
@@ -15,17 +23,33 @@ RestartSec=10s
 # cause beyond "too many open files" in the log.
 LimitNOFILE=1048576
 
+UMask=0077
+
+# Capabilities: only low-port binding by default, per-host additions go in drop-ins
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
 # Nothing this service runs needs to gain privileges it was not started with.
 NoNewPrivileges=true
 
-# Its own /tmp, so nothing else on the host can read or replace the scratch
-# files the backup and import paths create.
+ProtectSystem=strict
+ReadWritePaths=/usr/local/s-ui/db
+ProtectHome=true
 PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
 
-# read-only rather than true: s-ui.sh installs acme.sh certificates under
-# /root/cert and the panel has to be able to read them. The service never
-# writes there.
-ProtectHome=read-only
+# The following hardening directives are pending canary validation:
+# ProtectKernelModules=true
+# ProtectKernelLogs=true
+# ProtectClock=true
+# ProtectHostname=true
+# RestrictSUIDSGID=true
+# RestrictRealtime=true
+# RestrictNamespaces=true
+# LockPersonality=true
+# SystemCallArchitectures=native
+# RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target

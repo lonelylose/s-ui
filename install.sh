@@ -1,5 +1,37 @@
 #!/bin/bash
 
+SUI_REPO="${SUI_REPO:-lonelylose/s-ui}"
+
+# Run CLI subcommands that touch the database as unprivileged user s-ui.
+# When run as root these commands create root-owned s-ui.db / -wal / -shm
+# files and the unprivileged service then fails with "attempt to write a readonly database".
+SUI_USER=s-ui
+sui_cli() {
+    if id -u "$SUI_USER" >/dev/null 2>&1; then
+        if command -v runuser >/dev/null 2>&1; then
+            runuser -u "$SUI_USER" -- /usr/local/s-ui/sui "$@"
+        else
+            setpriv --reuid="$SUI_USER" --regid="$SUI_USER" --clear-groups -- /usr/local/s-ui/sui "$@"
+        fi
+    else
+        /usr/local/s-ui/sui "$@"
+    fi
+}
+
+ensure_sui_user() {
+    if id -u "$SUI_USER" >/dev/null 2>&1; then
+        return 0
+    fi
+    if command -v useradd >/dev/null 2>&1; then
+        local nologin="/usr/sbin/nologin"
+        [[ -x "$nologin" ]] || nologin="/sbin/nologin"
+        useradd --system --no-create-home --home-dir /nonexistent --shell "$nologin" "$SUI_USER"
+    else
+        addgroup -S "$SUI_USER" 2>/dev/null || :
+        adduser -S -D -H -G "$SUI_USER" -s /sbin/nologin "$SUI_USER"
+    fi
+}
+
 red='\033[0;31m'
 green='\033[0;32m'
 yellow='\033[0;33m'
@@ -364,8 +396,10 @@ install_openrc_service() {
 
 description="s-ui Service"
 command="/usr/local/s-ui/sui"
+command_user="s-ui:s-ui"
+capabilities="^cap_net_bind_service"
 command_background=true
-directory="/usr/local/s-ui"
+directory="/usr/local/s-ui/db"
 pidfile="/run/s-ui.pid"
 output_log="/var/log/s-ui.log"
 error_log="/var/log/s-ui.log"
@@ -383,7 +417,7 @@ EOF
 
 config_after_install() {
     echo -e "${yellow}$(t migrating)${plain}"
-    /usr/local/s-ui/sui migrate
+    sui_cli migrate
 
     echo -e "${yellow}$(t finished_modify)${plain}"
     read -r -p "$(t ask_modify)" config_confirm
@@ -406,7 +440,7 @@ config_after_install() {
         [ -z "$config_path" ] || params+=(-path "$config_path")
         [ -z "$config_subPort" ] || params+=(-subPort "$config_subPort")
         [ -z "$config_subPath" ] || params+=(-subPath "$config_subPath")
-        /usr/local/s-ui/sui setting "${params[@]}"
+        sui_cli setting "${params[@]}"
 
         read -r -p "$(t ask_admin)" admin_confirm
         if [[ "${admin_confirm}" == "y" || "${admin_confirm}" == "Y" ]]; then
@@ -426,13 +460,13 @@ config_after_install() {
 
             # Set credentials
             echo -e "${yellow}$(t initializing)${plain}"
-            if ! /usr/local/s-ui/sui admin -username "${config_account}" -password "${config_password}"; then
+            if ! sui_cli admin -username "${config_account}" -password "${config_password}"; then
                 echo -e "${red}$(t creds_failed)${plain}"
                 exit 1
             fi
         else
             echo -e "${yellow}$(t current_creds)${plain}"
-            /usr/local/s-ui/sui admin -show
+            sui_cli admin -show
         fi
     else
         echo -e "${red}$(t cancelled)${plain}"
@@ -445,7 +479,7 @@ config_after_install() {
             echo -e "${green}password:${passwordTemp}${plain}"
             echo -e "###############################################"
             echo -e "${red}$(t forgot_info)${plain}"
-            if ! /usr/local/s-ui/sui admin -username "${usernameTemp}" -password "${passwordTemp}"; then
+            if ! sui_cli admin -username "${usernameTemp}" -password "${passwordTemp}"; then
                 echo -e "${red}$(t creds_failed)${plain}"
                 exit 1
             fi
@@ -526,7 +560,7 @@ install_s-ui() {
     local sums="$workdir/SHA256SUMS"
 
     if [ $# == 0 ]; then
-        last_version=$(curl -Ls "https://api.github.com/repos/alireza0/s-ui/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+        last_version=$(curl -Ls "https://api.github.com/repos/${SUI_REPO}/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
         if [[ ! -n "$last_version" ]]; then
             echo -e "${red}$(t fetch_fail)${plain}"
             exit 1
@@ -540,7 +574,7 @@ install_s-ui() {
     # No --no-check-certificate. It was on every download here, which turns the
     # whole install into an unauthenticated fetch: anyone able to intercept it
     # chooses the binary that then runs as root.
-    local base="https://github.com/alireza0/s-ui/releases/download/${last_version}"
+    local base="https://github.com/${SUI_REPO}/releases/download/${last_version}"
     if ! fetch "${base}/s-ui-linux-$(arch).tar.gz" "$archive"; then
         if [ $# == 0 ]; then
             echo -e "${red}$(t download_fail)${plain}"
@@ -582,9 +616,20 @@ install_s-ui() {
         exit 1
     fi
     if [[ "${init_system}" == "systemd" ]]; then
+        # Host-specific settings belong in /etc/systemd/system/s-ui.service.d/ drop-ins, which this script never touches.
         cp -f s-ui/*.service /etc/systemd/system/
     fi
     rm -rf s-ui
+
+    ensure_sui_user
+    # The service user must never be able to replace its own binary.
+    chown root:root /usr/local/s-ui /usr/local/s-ui/sui
+    chmod 755 /usr/local/s-ui /usr/local/s-ui/sui
+    mkdir -p /usr/local/s-ui/db
+    chown -R s-ui:s-ui /usr/local/s-ui/db
+    chmod 700 /usr/local/s-ui/db
+    mkdir -p /etc/s-ui
+    install -d -o root -g s-ui -m 750 /etc/s-ui/cert
 
     config_after_install
     prepare_services
@@ -599,7 +644,7 @@ install_s-ui() {
 
     printf "${green}s-ui v${last_version}${plain} $(t install_finished)\n"
     echo -e "$(t access_panel)${green}"
-    /usr/local/s-ui/sui uri
+    sui_cli uri
     echo -e "${plain}"
     echo -e ""
     s-ui help

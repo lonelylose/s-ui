@@ -5,6 +5,25 @@ green='\033[0;32m'
 yellow='\033[0;33m'
 plain='\033[0m'
 
+SUI_REPO="${SUI_REPO:-lonelylose/s-ui}"
+SUI_CERT_DIR="/etc/s-ui/cert"
+
+# Run CLI subcommands that touch the database as unprivileged user s-ui.
+# When run as root these commands create root-owned s-ui.db / -wal / -shm
+# files and the unprivileged service then fails with "attempt to write a readonly database".
+SUI_USER=s-ui
+sui_cli() {
+    if id -u "$SUI_USER" >/dev/null 2>&1; then
+        if command -v runuser >/dev/null 2>&1; then
+            runuser -u "$SUI_USER" -- /usr/local/s-ui/sui "$@"
+        else
+            setpriv --reuid="$SUI_USER" --regid="$SUI_USER" --clear-groups -- /usr/local/s-ui/sui "$@"
+        fi
+    else
+        /usr/local/s-ui/sui "$@"
+    fi
+}
+
 function LOGD() {
     echo -e "${yellow}[DEG] $* ${plain}"
 }
@@ -83,7 +102,7 @@ before_show_menu() {
 }
 
 install() {
-    bash <(curl -Ls https://raw.githubusercontent.com/alireza0/s-ui/main/install.sh)
+    bash <(curl -Ls https://raw.githubusercontent.com/${SUI_REPO}/main/install.sh)
     if [[ $? == 0 ]]; then
         if [[ $# == 0 ]]; then
             start
@@ -102,7 +121,7 @@ update() {
         fi
         return 0
     fi
-    bash <(curl -Ls https://raw.githubusercontent.com/alireza0/s-ui/main/install.sh)
+    bash <(curl -Ls https://raw.githubusercontent.com/${SUI_REPO}/main/install.sh)
     if [[ $? == 0 ]]; then
         LOGI "Update is complete, Panel has automatically restarted "
         exit 0
@@ -118,7 +137,7 @@ custom_version() {
     exit 1
     fi
 
-    download_link="https://raw.githubusercontent.com/alireza0/s-ui/main/install.sh"
+    download_link="https://raw.githubusercontent.com/${SUI_REPO}/main/install.sh"
 
     install_command="bash <(curl -Ls $download_link) $panel_version"
 
@@ -145,7 +164,14 @@ uninstall() {
         systemctl daemon-reload
         systemctl reset-failed
     fi
-    rm /etc/s-ui/ -rf
+    if [[ -d "/etc/s-ui" ]]; then
+        find /etc/s-ui -mindepth 1 -maxdepth 1 ! -name 'cert' -exec rm -rf {} +
+        if [[ -d "/etc/s-ui/cert" ]]; then
+            LOGI "Certificates under /etc/s-ui/cert were kept."
+        else
+            rm -rf /etc/s-ui
+        fi
+    fi
     rm /usr/local/s-ui/ -rf
 
     echo ""
@@ -161,7 +187,7 @@ reset_admin() {
     echo "It is not recommended to set admin's credentials to default!"
     confirm "Are you sure you want to reset admin's credentials to default ?" "n"
     if [[ $? == 0 ]]; then
-        /usr/local/s-ui/sui admin -reset
+        sui_cli admin -reset
     fi
     before_show_menu
 }
@@ -170,19 +196,19 @@ set_admin() {
     echo "It is not recommended to set admin's credentials to a complex text."
     read -p "Please set up your username:" config_account
     read -p "Please set up your password:" config_password
-    /usr/local/s-ui/sui admin -username ${config_account} -password ${config_password}
+    sui_cli admin -username "${config_account}" -password "${config_password}"
     before_show_menu
 }
 
 view_admin() {
-    /usr/local/s-ui/sui admin -show
+    sui_cli admin -show
     before_show_menu
 }
 
 reset_setting() {
     confirm "Are you sure you want to reset settings to default ?" "n"
     if [[ $? == 0 ]]; then
-        /usr/local/s-ui/sui setting -reset
+        sui_cli setting -reset
     fi
     before_show_menu
 }
@@ -204,18 +230,18 @@ set_setting() {
     [ -z "$config_path" ] || params="$params -path $config_path"
     [ -z "$config_subPort" ] || params="$params -subPort $config_subPort"
     [ -z "$config_subPath" ] || params="$params -subPath $config_subPath"
-    /usr/local/s-ui/sui setting ${params}
+    sui_cli setting ${params}
     before_show_menu
 }
 
 view_setting() {
-    /usr/local/s-ui/sui setting -show
+    sui_cli setting -show
     view_uri
     before_show_menu
 }
 
 view_uri() {
-    info=$(/usr/local/s-ui/sui uri)
+    info=$(sui_cli uri)
     if [[ $? != 0 ]]; then
         LOGE "Get current uri error"
         before_show_menu
@@ -323,7 +349,7 @@ show_log() {
 update_shell() {
     # Certificate verification stays on: this file is about to be installed as
     # /usr/bin/s-ui and run as root.
-    wget -O /usr/bin/s-ui -N https://github.com/alireza0/s-ui/raw/main/s-ui.sh
+    wget -O /usr/bin/s-ui -N https://github.com/${SUI_REPO}/raw/main/s-ui.sh
     if [[ $? != 0 ]]; then
         echo ""
         LOGE "Failed to download script, Please check whether the machine can connect Github"
@@ -530,12 +556,14 @@ install_acme() {
 # secure_cert_files makes a certificate directory readable by its owner only.
 # These files were chmod 755, which left the private key world readable on a
 # multi-user host -- anyone able to read it can impersonate the panel.
+# secure_cert_files makes a certificate directory readable by its owner and s-ui group.
 secure_cert_files() {
     local dir="$1"
     [ -n "$dir" ] && [ -d "$dir" ] || return 0
-    chmod 700 "$dir"
-    find "$dir" -type f -name '*.pem' -exec chmod 600 {} +
-    find "$dir" -type f ! -name '*.pem' -exec chmod 644 {} +
+    chgrp -R s-ui "$dir" 2>/dev/null || :
+    chmod 750 "$dir"
+    find "$dir" -type f -name '*.pem' -exec chmod 640 {} +
+    find "$dir" -type f ! -name '*.pem' -exec chmod 640 {} +
 }
 
 ssl_cert_issue_main() {
@@ -614,7 +642,7 @@ ssl_cert_issue() {
         LOGI "your domain is ready for issuing cert now..."
     fi
 
-    certPath="/root/cert/${domain}"
+    certPath="${SUI_CERT_DIR}/${domain}"
     if [ ! -d "$certPath" ]; then
         mkdir -p "$certPath"
     else
@@ -642,9 +670,11 @@ ssl_cert_issue() {
     else
         LOGE "issue certs succeed,installing certs..."
     fi
+    mkdir -p "${SUI_CERT_DIR}/${domain}"
     ~/.acme.sh/acme.sh --installcert -d ${domain} \
-        --key-file /root/cert/${domain}/privkey.pem \
-        --fullchain-file /root/cert/${domain}/fullchain.pem
+        --key-file "${SUI_CERT_DIR}/${domain}/privkey.pem" \
+        --fullchain-file "${SUI_CERT_DIR}/${domain}/fullchain.pem" \
+        --reloadcmd "chgrp -R s-ui ${SUI_CERT_DIR}/${domain} && chmod 750 ${SUI_CERT_DIR}/${domain} && chmod 640 ${SUI_CERT_DIR}/${domain}/*.pem"
 
     if [ $? -ne 0 ]; then
         LOGE "install certs failed,exit"
@@ -657,12 +687,12 @@ ssl_cert_issue() {
     ~/.acme.sh/acme.sh --upgrade --auto-upgrade
     if [ $? -ne 0 ]; then
         LOGE "auto renew failed, certs details:"
-        ls -lah cert/*
+        ls -lah "$certPath"
         secure_cert_files "$certPath"
         exit 1
     else
         LOGI "auto renew succeed, certs details:"
-        ls -lah cert/*
+        ls -lah "$certPath"
         secure_cert_files "$certPath"
     fi
 }
@@ -675,7 +705,7 @@ ssl_cert_issue_CF() {
     echo "3) Back to Menu"
     read -p "Enter your choice [1-3]: " choice
 
-    certPath="/root/cert-CF"
+    certPath="${SUI_CERT_DIR}"
 
     case $choice in
         1|2)
@@ -693,7 +723,7 @@ ssl_cert_issue_CF() {
             LOGI "   a) An API Token scoped to Zone:DNS:Edit (recommended)"
             LOGI "   b) The account e-mail and the Global API Key (full account access)"
             LOGI "2.The domain name that has been resolved DNS to the current server by Cloudflare"
-            LOGI "3.The script applies for a certificate. The default installation path is /root/cert "
+            LOGI "3.The script applies for a certificate. The default installation path is ${SUI_CERT_DIR} "
             confirm "Confirmed?[y/n]" "y"
             if [ $? -eq 0 ]; then
                 if ! command -v ~/.acme.sh/acme.sh &>/dev/null; then
@@ -707,10 +737,7 @@ ssl_cert_issue_CF() {
 
                 CF_Domain=""
                 if [ ! -d "$certPath" ]; then
-                    mkdir -p $certPath
-                else
-                    rm -rf $certPath
-                    mkdir -p $certPath
+                    mkdir -p "$certPath"
                 fi
 
                 LOGD "Please set a domain name:"
@@ -786,15 +813,16 @@ ssl_cert_issue_CF() {
                     LOGI "Certificate issued Successfully, Installing..."
                 fi
 
-                mkdir -p ${certPath}/${CF_Domain}
+                mkdir -p "${SUI_CERT_DIR}/${CF_Domain}"
                 if [ $? -ne 0 ]; then
-                    LOGE "Failed to create directory: ${certPath}/${CF_Domain}"
+                    LOGE "Failed to create directory: ${SUI_CERT_DIR}/${CF_Domain}"
                     exit 1
                 fi
 
                 ~/.acme.sh/acme.sh --installcert -d ${CF_Domain} -d *.${CF_Domain} \
-                    --fullchain-file ${certPath}/${CF_Domain}/fullchain.pem \
-                    --key-file ${certPath}/${CF_Domain}/privkey.pem
+                    --fullchain-file "${SUI_CERT_DIR}/${CF_Domain}/fullchain.pem" \
+                    --key-file "${SUI_CERT_DIR}/${CF_Domain}/privkey.pem" \
+                    --reloadcmd "chgrp -R s-ui ${SUI_CERT_DIR}/${CF_Domain} && chmod 750 ${SUI_CERT_DIR}/${CF_Domain} && chmod 640 ${SUI_CERT_DIR}/${CF_Domain}/*.pem"
 
                 if [ $? -ne 0 ]; then
                     LOGE "Certificate installation failed, script exiting..."
@@ -809,8 +837,8 @@ ssl_cert_issue_CF() {
                     exit 1
                 else
                     LOGI "The certificate is installed and auto-renewal is turned on."
-                    ls -lah ${certPath}/${CF_Domain}
-                    secure_cert_files "${certPath}/${CF_Domain}"
+                    ls -lah "${SUI_CERT_DIR}/${CF_Domain}"
+                    secure_cert_files "${SUI_CERT_DIR}/${CF_Domain}"
                 fi
             fi
             show_menu
@@ -827,8 +855,10 @@ ssl_cert_issue_CF() {
 }
 
 generate_self_signed_cert() {
-    cert_dir="/etc/sing-box"
+    cert_dir="${SUI_CERT_DIR}/self"
     mkdir -p "$cert_dir"
+    chown root:s-ui "$cert_dir" 2>/dev/null || :
+    chmod 750 "$cert_dir"
     LOGI "Choose certificate type:"
     echo -e "${green}\t1.${plain} Ed25519 (*recommended*)"
     echo -e "${green}\t2.${plain} RSA 2048"
@@ -866,12 +896,13 @@ generate_self_signed_cert() {
     esac
 
     LOGI "Generating self-signed certificate ($algo)..."
-    sudo openssl req -x509 -nodes -days 3650 $key_opt \
+    openssl req -x509 -nodes -days 3650 $key_opt \
         -keyout "${cert_dir}/self.key" \
         -out "${cert_dir}/self.crt" \
         -subj "/CN=myserver"
     if [[ $? -eq 0 ]]; then
-        sudo chmod 600 "${cert_dir}/self."*
+        chown root:s-ui "${cert_dir}/self.key" "${cert_dir}/self.crt" 2>/dev/null || :
+        chmod 640 "${cert_dir}/self.key" "${cert_dir}/self.crt"
         LOGI "Self-signed certificate generated successfully!"
         LOGI "Certificate path: ${cert_dir}/self.crt"
         LOGI "Key path: ${cert_dir}/self.key"
