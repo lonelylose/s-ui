@@ -76,6 +76,7 @@ jobs:
           . ./build-tags.sh
           TAGS=$(tags_for test)
           LDFLAGS=$(ldflags_for test)
+          LDFLAGS="$LDFLAGS -X github.com/alireza0/s-ui/service.releaseRepo=${{ github.repository }}"
           CGO_ENABLED=1 go build -ldflags="$LDFLAGS" -tags "$TAGS" -o sui main.go
           bash packaging/hardened/package.sh sui amd64 dist
 

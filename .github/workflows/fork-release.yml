@@ -143,6 +143,7 @@ jobs:
           . ./build-tags.sh
           TAGS=$(tags_for release)
           LDFLAGS=$(ldflags_for release)
+          LDFLAGS="$LDFLAGS -X github.com/alireza0/s-ui/service.releaseRepo=${{ github.repository }}"
           go build -trimpath -ldflags="$LDFLAGS -linkmode external -extldflags '-static'" -tags "$TAGS" -o sui main.go
           file sui
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)

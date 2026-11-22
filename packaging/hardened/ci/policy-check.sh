@@ -31,6 +31,11 @@ need install.sh 'sui_cli migrate' "CLI runs as the service user"
 need cmd/migration/main_test.go '1\.6\.6\.1' "P6: four-part version tests"
 need cmd/migration/migrate_db_test.go 'TestMigrateDbMissingVersionKeepsTables' "P7 regression test"
 need database/backup.go 'os\.CreateTemp\(dbDir' "P2: backup scratch file next to the database"
+need service/upgrade.go 'os\.Geteuid\(\) != 0' "P1: no in-panel upgrade when unprivileged"
+need service/update.go '^var releaseRepo = ' "P1b: release repository is a link-time variable"
+for wf in .github/workflows/fork-ci.yml .github/workflows/fork-release.yml; do
+    need "$wf" 'service\.releaseRepo=\$\{\{ github\.repository \}\}' "P1b: the build points the update check at the fork"
+done
 
 need packaging/hardened/release-signers '^s-ui-hardened-release namespaces="s-ui-release" ssh-ed25519 ' "release trust anchor"
 
