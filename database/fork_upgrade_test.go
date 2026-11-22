@@ -25,7 +25,8 @@ func TestUpgradeFromFork1661(t *testing.T) {
 	if err := db.Exec("ALTER TABLE inbounds DROP COLUMN enable").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("INSERT INTO inbounds (type, tag, options) VALUES ('vless', 'kept', ?)", `{"listen_port":443}`).Error; err != nil {
+	// JSON columns are BLOBs, as gorm writes json.RawMessage.
+	if err := db.Exec("INSERT INTO inbounds (type, tag, options) VALUES ('vless', 'kept', ?)", []byte(`{"listen_port":443}`)).Error; err != nil {
 		t.Fatal(err)
 	}
 	client := model.Client{Name: "someone", Enable: true, Config: json.RawMessage(`{"vless":{"name":"someone"}}`),

@@ -86,6 +86,9 @@ jobs:
               echo '```'
               echo "Resolve locally: \`git fetch $UPSTREAM tag $TAG && git merge $TAG\`, then open the PR by hand."
             } >> "$RUNNER_TEMP/report.md"
+            # Also into the annotation: unlike the run summary, it shows in
+            # the failure email and is readable without signing in.
+            echo "conflicts=$(git diff --name-only --diff-filter=U | paste -sd ' ' -)" >> "$GITHUB_OUTPUT"
             git merge --abort
             echo "merged=false" >> "$GITHUB_OUTPUT"
           fi
@@ -107,10 +110,14 @@ jobs:
         if: steps.merge.outputs.merged == 'false' || (steps.merge.outputs.merged == 'true' && env.HAS_SYNC_TOKEN != 'true')
         env:
           TAG: ${{ steps.find.outputs.tag }}
+          MERGED: ${{ steps.merge.outputs.merged }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
         run: |
-          if [ "$HAS_SYNC_TOKEN" != true ]; then
-            echo "::error::Upstream $TAG is out; no SYNC_TOKEN to push the merge. See the run summary."
+          # A conflict is reported first: with or without SYNC_TOKEN it needs
+          # a hand merge. This job then fails every day until main has $TAG.
+          if [ "$MERGED" = false ]; then
+            echo "::error::Upstream $TAG does not merge cleanly. Conflicts: $CONFLICTS. Merge it by hand on a ci/** branch; see the run summary."
           else
-            echo "::error::Upstream $TAG does not merge cleanly. See the run summary."
+            echo "::error::Upstream $TAG is out; no SYNC_TOKEN to push the merge. See the run summary."
           fi
           exit 1

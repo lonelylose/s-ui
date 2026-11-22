@@ -2,20 +2,20 @@
 
 Every change this fork makes to upstream files. Before each upstream sync, check that every entry still applies. Once upstream merges an entry, delete it here.
 
-Base: upstream tag `v1.6.6`. Branch: `hardened` (pushed as `main`). First release: `v1.6.6.1` (2026-10-30).
+Base: upstream tag `v1.6.8` (merged 2026-11-22; before that `v1.6.6`). Branch: `hardened` (pushed as `main`). First release: `v1.6.6.1` (2026-10-30).
 
 | ID | Upstream files | What and why | Status | Upstream PR |
 | :--- | :--- | :--- | :--- | :--- |
-| P1 | `service/upgrade.go` | `updateMethod()` returns `manual` when not running as root. An unprivileged process can neither replace its binary nor call `systemd-run`. | Waiting: the in-panel upgrade (#1298) is not in a release yet | — |
-| P1b | `service/update.go`, `service/upgrade.go` | Release repo becomes an `-ldflags -X` variable, so the update check points at the fork. | Waiting: same reason as P1 | — |
+| P1 | `service/upgrade.go`, `service/fork_release_repo_test.go` | `updateMethod()` returns `manual` when not running as root. An unprivileged process can neither replace its binary nor call `systemd-run`, so the panel offers no in-place upgrade; `sui-update` stays the only update path. | Done (v1.6.8 merge) | Upstreamable |
+| P1b | `service/update.go`, `service/upgrade.go`, `service/fork_release_repo_test.go` | `releaseRepo` is a link-time variable (`-X github.com/alireza0/s-ui/service.releaseRepo=...`); the release check and the download URL both follow it. `fork-ci.yml` and `fork-release.yml` set it to `${{ github.repository }}`. | Done (v1.6.8 merge) | Upstreamable |
 | P2 | `database/backup.go`, `database/db.go`, `database/backup_test.go` | The backup scratch DB is created next to the open database, not next to the binary. Under `ProtectSystem=strict`, the binary's directory is read-only. | Done | Not yet |
 | P3 | `service/setting.go`, `service/setting_test.go` | Saving `webCertFile`/`webKeyFile` (and the `sub*` pair) now loads the key pair as the running process first. Before this, a pair the service user could not read only failed at the next restart, and the panel did not come back. | Done | Not yet |
-| P4 | `s-ui.service`, `install.sh`, `s-ui.sh` | The unit runs as user `s-ui` with only `CAP_NET_BIND_SERVICE` and a strict sandbox. Every CLI call goes through `sui_cli`, which uses `runuser`. Certificates live in `/etc/s-ui/cert`, and uninstall keeps them. Releases come from `SUI_REPO`. | Done (fork-specific) | Partly upstreamable |
-| P8 | `install.sh`, `s-ui.sh` | `install.sh` installs `sui-update` to `/usr/local/sbin` and the release trust anchor to `/etc/s-ui/release-signers` (an existing one is kept). It also accepts `SUI_LOCAL_DIR` to install from local release files. The menu's update and custom-version entries call `sui-update` when it is installed. | Done (fork-specific) | No |
+| P4 | `s-ui.service`, `install.sh`, `s-ui.sh` | The unit runs as user `s-ui` with only `CAP_NET_BIND_SERVICE` and a strict sandbox. Every CLI call goes through `sui_cli`, which uses `runuser`. Certificates live in `/etc/s-ui/cert`, and uninstall keeps them. Releases come from `SUI_REPO`, including upstream's tag-pinned `latest_tag`/`run_installer`/`update_shell` (1.6.7) and `set_admin` (through `sui_cli`). | Done (fork-specific) | Partly upstreamable |
+| P8 | `install.sh`, `s-ui.sh` | `install.sh` installs `sui-update` to `/usr/local/sbin` and the release trust anchor to `/etc/s-ui/release-signers` (an existing one is kept). It also accepts `SUI_LOCAL_DIR` to install from local release files; there a missing `SHA256SUMS` counts as "none published", while a download keeps upstream's fail-closed `fetch_sums` (only a 404 skips verification). The menu's update and custom-version entries call `sui-update` when it is installed, else upstream's `run_installer`. | Done (fork-specific) | No |
 | P6 | `cmd/migration/main.go`, `cmd/migration/main_test.go` | `parseVersion` reads only the first three components, so the four-part fork version `1.6.6.1` compares as `1.6.6`. | Done | Low priority |
 | P7 | `cmd/migration/main.go`, `cmd/migration/migrate_db_test.go` | Fixes a missing `version` row (left by a settings reset before 1.6.1). With that row gone, upstream replays the pre-1.2 migration, which drops inbounds, outbounds and endpoints and rebuilds them from a leftover `bin/config.json`. The fork now only replays it when those tables hold no data. | Done | Not yet |
 
-Fork-only files (never conflict with upstream): `docs/fork/`, `packaging/hardened/`, `.github/workflows/fork-*.yml`, `.gitattributes`.
+Fork-only files (never conflict with upstream): `docs/fork/`, `packaging/hardened/`, `.github/workflows/fork-*.yml`, `.gitattributes`, `service/fork_*_test.go`, `database/fork_*_test.go`.
 
 Upstream's `release.yml` and `docker.yml` are disabled in the repository's Actions settings, not deleted, so merges stay clean.
 
@@ -34,3 +34,14 @@ Checked independently after publishing:
 - `ssh-keygen -Y verify` against `packaging/hardened/release-signers` passes (key `SHA256:rwx862LxpKpsS2HpRD/x9EH/i47hhTSPjcXXgAh4m2s`), and both tarballs match `SHA256SUMS`.
 - The amd64 binary is a static x86-64 ELF with `1.6.6.1` embedded and sing-box v1.14.4. The scripts in the tarball have LF line endings.
 - A SLSA v1 provenance attestation exists for the tarball, naming `fork-release.yml` at `refs/tags/v1.6.6.1`.
+
+## Upstream sync v1.6.6 -> v1.6.8 (2026-11-22)
+
+Why the daily sync never produced a branch: it ran every day (GitHub starts the 03:17 UTC schedule hours late, around 10:00-12:00 UTC). It succeeded on 10-30 and 10-31, when there was nothing to merge. From 11-01 on, every run failed in "Needs a maintainer" with `Upstream v1.6.7 does not merge cleanly`, later `v1.6.8`: `install.sh` and `s-ui.sh` conflict with P4/P8. That failure is the designed signal (the run summary listed the files, and GitHub mails the failure); nobody acted on it. `SYNC_TOKEN` is set: without it the annotation would have named the token instead. The `upstream/*` tags only exist inside the runner (`git fetch` into that namespace, never pushed), so their absence on the remote is expected. The workflow now puts the conflicting files into the error annotation, which shows in the failure email and in the public API.
+
+Merge, on branch `ci/sync-v1.6.8`:
+
+- Conflicts only in `install.sh` (upstream's fail-closed `fetch_sums` against the fork's `SUI_LOCAL_DIR`) and `s-ui.sh` (upstream's tag-pinned installer, atomic `update_shell`, hidden-password `set_admin` against `SUI_REPO`, `sui-update` and `sui_cli`). Resolved as described in P4/P8; upstream's hard-coded `alireza0/s-ui` URLs in `s-ui.sh` now use `SUI_REPO`.
+- P1/P1b are now implemented, because 1.6.7 ships the in-panel upgrade (#1298). `policy-check.sh` asserts both, and that both fork workflows set the `releaseRepo` ldflag.
+- Database: no new migration step. 1.6.7 adds `inbounds.enable` (`default:true`) through `AutoMigrate` in `InitDB`; `cmd/migration/1_3.go` casts the BLOB column before `json_extract`. `database/fork_upgrade_test.go` takes a synthetic 1.6.6.1 database without the column through `MigrateDb` and `InitDB`: the inbound stays, comes out enabled, the client is kept, and the single version row moves to the running version. The offline rehearsal on node snapshots stays in the private repo.
+- sing-box stays v1.14.4.

@@ -318,7 +318,7 @@ H1 拦截（原设计的第 5 步）没有实现：`sui-update` 只安装 Fork �
 | 冲突时开 `sync-conflict` issue | 让这次运行失败，报告写进运行摘要 | 这个仓库是 GitHub fork，Issues 默认关闭；定时任务失败会发邮件给维护者 |
 | 冒烟测试覆盖 G1–G3、VMess 回环、安全评分阈值 | 覆盖：运行身份、`CapEff=0x400`、二进制属主、面板登录后下载备份（G1）、root 跑 CLI 再重启后库仍归 s-ui（G3）、`sui-update` 拒绝坏签名、重装、坏版本自动回滚。`systemd-analyze security` 只打印不设阈值 | G2（`cache_file`）和入站回环要先通过 API 写配置，留到后面补 |
 | 打包 7 个架构 | 只打 amd64、arm64（都带 naive） | 自用节点只有这两种；需要时把 upstream 的 Bootlin 步骤搬过来 |
-| `releaseRepo` ldflag 门禁 | 暂不检查 | P1b 要等上游发布 #1298 |
+| `releaseRepo` ldflag 门禁 | 2026-11-22 起检查：P1/P1b 代码在，`fork-ci.yml`、`fork-release.yml` 都传 `service.releaseRepo=${{ github.repository }}` | 上游 v1.6.7 发布了 #1298，随 v1.6.8 合并落地 |
 
 **实现文件**：
 
@@ -329,6 +329,9 @@ H1 拦截（原设计的第 5 步）没有实现：`sui-update` 只安装 Fork �
 - `.github/workflows/fork-ci.yml`：push 到 `main` 或 `ci/**`、PR、手动触发。`test.yml` 在 PR 上自己会跑，所以 Fork CI 只在非 PR 时调用它。
 - `.github/workflows/fork-release.yml`：只认四段式 tag，tag 必须在 `main` 上；构建前把版本写进 `config/version`；签名后用仓库里的 `release-signers` 验一遍，防止 secret 放错钥匙；生成 build provenance；用 `gh release create --verify-tag` 发正式版（不是 prerelease，这样 `releases/latest` 才找得到）。手动触发时只构建不发布。
 - `.github/workflows/fork-upstream-sync.yml`：每天 03:17 UTC。上游 tag 抓到 `refs/tags/upstream/*` 命名空间，不和 Fork 自己的 tag 混在一起。`sync/<tag>` 分支已经存在时跳过。
+  - 上游 tag 只在 runner 里抓进 `refs/tags/upstream/*`，**不推回** origin，所以 `ls-remote` 看不到它们是正常的。
+  - GitHub 的定时任务实际在 10:00–12:00 UTC 才启动。
+  - **2026-11-01 到 11-21 每天失败**：v1.6.7、v1.6.8 在 `install.sh`、`s-ui.sh` 上和 P4/P8 冲突，按设计让运行失败等人处理，但没人处理。`SYNC_TOKEN` 是配好的。现在错误注解里直接列出冲突文件（失败邮件和公开 API 都能看到）。冲突时的处理：本地在 `ci/**` 分支手工合并，跑绿 Fork CI，再由维护者合进 `main`；`main` 包含该 tag 后任务自动恢复。详见 `PATCHES.md` 的「Upstream sync v1.6.6 -> v1.6.8」。
 
 **维护者一次性设置**（GitHub 网页上操作）：
 
