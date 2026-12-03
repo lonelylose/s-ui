@@ -2,8 +2,6 @@ package service
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -19,14 +17,8 @@ func TestSaveRejectsHalfTlsPair(t *testing.T) {
 	db := settingTestDB(t)
 	s := &SettingService{}
 
-	dir := t.TempDir()
-	certFile := filepath.Join(dir, "cert.pem")
-	keyFile := filepath.Join(dir, "key.pem")
-	for _, f := range []string{certFile, keyFile} {
-		if err := os.WriteFile(f, []byte("test"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// Fork (P3): Save loads a full pair, so it has to be a real one.
+	certFile, keyFile := generateTestKeyPair(t, t.TempDir())
 
 	save := func(payload map[string]string) error {
 		data, _ := json.Marshal(payload)

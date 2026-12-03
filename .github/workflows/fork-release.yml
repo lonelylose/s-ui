@@ -97,11 +97,21 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: echo "${GITHUB_REF_NAME#v}" > config/version
 
+      # Same lookup as upstream release.yml (v1.6.9): the module proxy first,
+      # then the GitHub API with the job token. Unauthenticated, the API
+      # answers 403 once the shared runner IPs use up their quota.
       - name: Resolve cronet-go commit
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          SHORT=$(go list -m -f '{{.Version}}' github.com/sagernet/cronet-go | sed 's/.*-//')
-          FULL=$(curl -fsSL "https://api.github.com/repos/SagerNet/cronet-go/commits/${SHORT}" | jq -r '.sha')
+          VERSION=$(go list -m -f '{{.Version}}' github.com/sagernet/cronet-go)
+          SHORT=${VERSION##*-}
+          FULL=$(curl -fsSL "https://proxy.golang.org/github.com/sagernet/cronet-go/@v/${VERSION}.info" | jq -r '.Origin.Hash // empty' || true)
+          if [ -z "$FULL" ]; then
+            FULL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" \
+              "https://api.github.com/repos/SagerNet/cronet-go/commits/${SHORT}" | jq -r '.sha')
+          fi
           [ -n "$FULL" ] && [ "$FULL" != "null" ] || { echo "could not resolve cronet-go commit ${SHORT}" >&2; exit 1; }
           case "$FULL" in "$SHORT"*) ;; *) echo "cronet-go $FULL does not match $SHORT" >&2; exit 1 ;; esac
           echo "CRONET_COMMIT=$FULL" >> "$GITHUB_ENV"
