@@ -2,14 +2,14 @@
 
 Every change this fork makes to upstream files. Before each upstream sync, check that every entry still applies. Once upstream merges an entry, delete it here.
 
-Base: upstream tag `v1.6.8` (merged 2026-11-22; before that `v1.6.6`). Branch: `hardened` (pushed as `main`). First release: `v1.6.6.1` (2026-10-30).
+Base: upstream tag `v1.6.9` (merged 2026-12-03; before that `v1.6.8`, `v1.6.6`). Branch: `hardened` (pushed as `main`). First release: `v1.6.6.1` (2026-10-30).
 
 | ID | Upstream files | What and why | Status | Upstream PR |
 | :--- | :--- | :--- | :--- | :--- |
 | P1 | `service/upgrade.go`, `service/fork_release_repo_test.go` | `updateMethod()` returns `manual` when not running as root. An unprivileged process can neither replace its binary nor call `systemd-run`, so the panel offers no in-place upgrade; `sui-update` stays the only update path. | Done (v1.6.8 merge) | Upstreamable |
 | P1b | `service/update.go`, `service/upgrade.go`, `service/fork_release_repo_test.go` | `releaseRepo` is a link-time variable (`-X github.com/alireza0/s-ui/service.releaseRepo=...`); the release check and the download URL both follow it. `fork-ci.yml` and `fork-release.yml` set it to `${{ github.repository }}`. | Done (v1.6.8 merge) | Upstreamable |
 | P2 | `database/backup.go`, `database/db.go`, `database/backup_test.go` | The backup scratch DB is created next to the open database, not next to the binary. Under `ProtectSystem=strict`, the binary's directory is read-only. | Done | Not yet |
-| P3 | `service/setting.go`, `service/setting_test.go` | Saving `webCertFile`/`webKeyFile` (and the `sub*` pair) now loads the key pair as the running process first. Before this, a pair the service user could not read only failed at the next restart, and the panel did not come back. | Done | Not yet |
+| P3 | `service/setting.go`, `service/setting_test.go`, `service/setting_tls_pair_test.go` | Saving `webCertFile`/`webKeyFile` (and the `sub*` pair) now loads the key pair as the running process first. Before this, a pair the service user could not read only failed at the next restart, and the panel did not come back. Upstream 1.6.9 (#1363) adds the half-pair check after it; the two are complementary. Upstream's `TestSaveRejectsHalfTlsPair` saves placeholder files as a full pair, so the fork's copy uses `generateTestKeyPair`. | Done | Not yet |
 | P4 | `s-ui.service`, `install.sh`, `s-ui.sh` | The unit runs as user `s-ui` with only `CAP_NET_BIND_SERVICE` and a strict sandbox. Every CLI call goes through `sui_cli`, which uses `runuser`. Certificates live in `/etc/s-ui/cert`, and uninstall keeps them. Releases come from `SUI_REPO`, including upstream's tag-pinned `latest_tag`/`run_installer`/`update_shell` (1.6.7) and `set_admin` (through `sui_cli`). | Done (fork-specific) | Partly upstreamable |
 | P8 | `install.sh`, `s-ui.sh` | `install.sh` installs `sui-update` to `/usr/local/sbin` and the release trust anchor to `/etc/s-ui/release-signers` (an existing one is kept). It also accepts `SUI_LOCAL_DIR` to install from local release files; there a missing `SHA256SUMS` counts as "none published", while a download keeps upstream's fail-closed `fetch_sums` (only a 404 skips verification). The menu's update and custom-version entries call `sui-update` when it is installed, else upstream's `run_installer`. | Done (fork-specific) | No |
 | P6 | `cmd/migration/main.go`, `cmd/migration/main_test.go` | `parseVersion` reads only the first three components, so the four-part fork version `1.6.6.1` compares as `1.6.6`. | Done | Low priority |
@@ -17,7 +17,7 @@ Base: upstream tag `v1.6.8` (merged 2026-11-22; before that `v1.6.6`). Branch: `
 
 Fork-only files (never conflict with upstream): `docs/fork/`, `packaging/hardened/`, `.github/workflows/fork-*.yml`, `.gitattributes`, `service/fork_*_test.go`, `database/fork_*_test.go`.
 
-Upstream's `release.yml` and `docker.yml` are disabled in the repository's Actions settings, not deleted, so merges stay clean.
+Upstream's `release.yml` and `docker.yml` are disabled in the repository's Actions settings, not deleted, so merges stay clean. `fork-release.yml` copies some of `release.yml`'s build steps; when upstream changes them, port the change by hand (see the v1.6.9 sync).
 
 ## Verification (2026-10-29)
 
@@ -45,3 +45,13 @@ Merge, on branch `ci/sync-v1.6.8`:
 - P1/P1b are now implemented, because 1.6.7 ships the in-panel upgrade (#1298). `policy-check.sh` asserts both, and that both fork workflows set the `releaseRepo` ldflag.
 - Database: no new migration step. 1.6.7 adds `inbounds.enable` (`default:true`) through `AutoMigrate` in `InitDB`; `cmd/migration/1_3.go` casts the BLOB column before `json_extract`. `database/fork_upgrade_test.go` takes a synthetic 1.6.6.1 database without the column through `MigrateDb` and `InitDB`: the inbound stays, comes out enabled, the client is kept, and the single version row moves to the running version. The offline rehearsal on node snapshots stays in the private repo.
 - sing-box stays v1.14.4.
+
+## Upstream sync v1.6.8 -> v1.6.9 (2026-12-03)
+
+The daily sync merged v1.6.9 cleanly and opened PR #1 (`sync/v1.6.9`). Upstream changes: sing-box v1.14.6 and Go 1.27.4; dependency bumps for GO-2026-6888 and GO-2026-6865; sing-box now validates route rule actions when the core starts, and the panel refuses to drop or rename an outbound or endpoint that a route rule still references; quicgrace carries hysteria2 salamander/gecko and hysteria xplus obfuscation and realm hole punching through to the QUIC transport (#1372); Clash subscriptions keep every WebSocket header and treat a lowercase `host` as Host (#1368, #1370); naive client configs drop the TLS fields naive rejects (#1360); a database import must pass `PRAGMA quick_check` (#1358); saving a half-set TLS cert/key pair is rejected (#1363); `test.yml` passes `ldflags_for test` (`-checklinkname=0`) to `go test`.
+
+- `test.yml` failed in `test` and `race` on exactly one test, `TestSaveRejectsHalfTlsPair`: `saving a full pair: unable to load webCertFile / webKeyFile: tls: failed to find any PEM data`. Upstream's test writes placeholder files and saves them as the legitimate full pair; P3 loads the pair at save time and rejects them. The linkname ldflags and sing-box 1.14.6 were not involved. The fork's copy of the test now uses `generateTestKeyPair` (see P3). Reproduced and checked with upstream's exact commands under go1.27.4 on linux/amd64 with cgo, as an unprivileged user: before the fix both jobs fail on that test only, after it both pass.
+- `test.yml` is not redundant with Fork CI: on pull requests `fork-ci.yml` skips its `test` job, so `test.yml` is the only Go test gate on a sync PR. Keep it enabled.
+- `fork-release.yml`: the cronet-go commit lookup now goes through the module proxy first, then the GitHub API with the job token, ported from upstream's `release.yml` (`8fa0562`). Unauthenticated, the API answers 403 once shared runner IPs use up their quota.
+- Database: no new migration step and no model change. The only database change is the import `quick_check` in `validateImport`, which is independent of P2's scratch path.
+- P2 (`database/backup.go`) and P3 (`service/setting.go`) still apply. Upstream's half-pair check runs after P3's load check, and they complement each other: P3 catches unreadable or invalid pairs, upstream's check catches half-set ones.
