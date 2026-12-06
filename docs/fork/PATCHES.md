@@ -2,7 +2,7 @@
 
 Every change this fork makes to upstream files. Before each upstream sync, check that every entry still applies. Once upstream merges an entry, delete it here.
 
-Base: upstream tag `v1.6.9` (merged 2026-12-03; before that `v1.6.8`, `v1.6.6`). Branch: `hardened` (pushed as `main`). First release: `v1.6.6.1` (2026-10-30).
+Base: upstream tag `v1.6.10` (merged 2026-12-06; before that `v1.6.9`, `v1.6.8`, `v1.6.6`). Branch: `hardened` (pushed as `main`). First release: `v1.6.6.1` (2026-10-30).
 
 | ID | Upstream files | What and why | Status | Upstream PR |
 | :--- | :--- | :--- | :--- | :--- |
@@ -55,3 +55,31 @@ The daily sync merged v1.6.9 cleanly and opened PR #1 (`sync/v1.6.9`). Upstream 
 - `fork-release.yml`: the cronet-go commit lookup now goes through the module proxy first, then the GitHub API with the job token, ported from upstream's `release.yml` (`8fa0562`). Unauthenticated, the API answers 403 once shared runner IPs use up their quota.
 - Database: no new migration step and no model change. The only database change is the import `quick_check` in `validateImport`, which is independent of P2's scratch path.
 - P2 (`database/backup.go`) and P3 (`service/setting.go`) still apply. Upstream's half-pair check runs after P3's load check, and they complement each other: P3 catches unreadable or invalid pairs, upstream's check catches half-set ones.
+
+## Release v1.6.9.1 build failure (2026-12-04)
+
+Tag `v1.6.9.1` was pushed twice. Both release runs failed in `build-amd64`, step `Build cronet toolchain env`, and nothing was published. cronet-go's `build-naive download-toolchain` runs naiveproxy's `get-openwrt.sh`, which pipes `curl https://downloads.openwrt.org/releases/23.05.5/...` straight into `tar` with no `-f` and no checksum. Since early December 2026 that host answers `503 Backend unavailable` for the end-of-life 23.05.5 tree (24.10.x is still served), so `xz` received an HTML error page. Upstream's own release keeps passing only because it restores the Chromium toolchain from `actions/cache`, which this fork deliberately does not use.
+
+Fix in `fork-release.yml`, step `Pre-fetch OpenWrt musl toolchain (pinned)`:
+- Download the toolchain from the official `archive.openwrt.org`.
+- Verify it against a pinned sha256. The hash was cross-checked against archive.openwrt.org, mirror-03.infra.openwrt.org and a public mirror.
+- Rewrite the script's `SDK_URL` to the local `file://` copy and add `-fsS` to its `curl`. Its extraction logic is unchanged.
+
+This is stricter than upstream, which has no checksum. The pinned hashes, per matrix entry:
+- amd64 (`x86/64`): `f1122c80…2c73`
+- arm64 (`armsr/armv8`): `917bc1d5…14e9`
+
+If cronet-go moves off OpenWrt 23.05.5, the `grep` guard in that step fails loudly; update the matrix then. `v1.6.9.1` is superseded by `v1.6.10.1` and was never published.
+
+## Upstream sync v1.6.9 -> v1.6.10 (2026-12-06)
+
+The daily sync merged v1.6.10 cleanly and opened PR #2 (`sync/v1.6.10`). Upstream changes:
+- sing-box v1.14.7.
+- Dependency bumps, including pion/dtls 3.1.13.
+- Database restore: it now clears panel/sub cert/key settings this server cannot load, and stops on a failed restart. The panel then reports where it answers (#1374).
+- `s-ui.sh`: start, stop and restart now poll the service for up to 10 s, and `stop` passes the service name to `check_status`.
+- `network`: an IP literal is accepted as SNI, and bracketed IPv6 domains are matched.
+
+- P2 still applies. `clearUnusableTLS` opens the uploaded temp DB, which is independent of P2's scratch path. For a fork node running as `s-ui`, it clears paths the service cannot read, such as `/root/...`, instead of locking the panel out.
+- P4 and P8 (`s-ui.sh`): the merge keeps the fork's `svc_*` wrappers. Upstream's change only replaces the single 2 s status check with `wait_status`.
+- Database: no new migration step.

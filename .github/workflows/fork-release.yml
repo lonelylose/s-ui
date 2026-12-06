@@ -75,8 +75,14 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { platform: amd64, arch: amd64 }
-          - { platform: arm64, arch: arm64 }
+          # owrt_*: the OpenWrt 23.05.5 musl toolchain cronet-go's build-naive
+          # uses as sysroot for this arch (cmd/build-naive getOpenwrtConfig).
+          # sha256 cross-checked 2026-12-06 against archive.openwrt.org,
+          # mirror-03.infra.openwrt.org and the tuna mirror.
+          - { platform: amd64, arch: amd64, owrt_path: x86/64, owrt_name: x86-64,
+              owrt_sha256: f1122c80bbfb791e9347aa87c3e9643f260357ab8e30e8082b79990f968c2c73 }
+          - { platform: arm64, arch: arm64, owrt_path: armsr/armv8, owrt_name: armsr-armv8,
+              owrt_sha256: 917bc1d5f86edb58b4044826f5de68983e7f6f7c81dbbe2c73066e4c90db14e9 }
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -131,6 +137,28 @@ jobs:
           rm -f ~/cronet-go/naiveproxy/src/build/linux/sysroot_scripts/keyring.gpg
           cd ~/cronet-go
           GPG_TTY=/dev/null ./naiveproxy/src/build/linux/sysroot_scripts/generate_keyring.sh
+
+      # naiveproxy's get-openwrt.sh pipes `curl downloads.openwrt.org/...` into
+      # tar with no -f and no checksum. Since 2026-12 that host answers 503 for
+      # the end-of-life 23.05.5 tree, so a fresh build fails (upstream only
+      # passes on its toolchain cache). Fetch the tarball from the official
+      # archive, pin its sha256, and point the script at the local copy; its
+      # extraction logic stays unchanged.
+      - name: Pre-fetch OpenWrt musl toolchain (pinned)
+        env:
+          OWRT_FILE: openwrt-toolchain-23.05.5-${{ matrix.owrt_name }}_gcc-12.3.0_musl.Linux-x86_64.tar.xz
+        run: |
+          set -euo pipefail
+          mkdir -p ~/owrt-dl
+          curl -fsSL --retry 5 --retry-all-errors -o ~/owrt-dl/"$OWRT_FILE" \
+            "https://archive.openwrt.org/releases/23.05.5/targets/${{ matrix.owrt_path }}/$OWRT_FILE"
+          echo "${{ matrix.owrt_sha256 }}  $HOME/owrt-dl/$OWRT_FILE" | sha256sum -c -
+          S=~/cronet-go/naiveproxy/src/get-openwrt.sh
+          grep -q 'SDK_URL=https://downloads.openwrt.org/releases/' "$S"
+          sed -i "s|SDK_URL=https://downloads.openwrt.org/releases/\$release/targets/\$target/\$subtarget/|SDK_URL=file://$HOME/owrt-dl/|" "$S"
+          sed -i 's|^  curl \$SDK_URL|  curl -fsS $SDK_URL|' "$S"
+          grep -n 'SDK_URL=\|curl' "$S"
+          grep -q "SDK_URL=file://$HOME/owrt-dl/" "$S"
 
       - name: Build cronet toolchain env
         run: |
