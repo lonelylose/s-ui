@@ -60,14 +60,17 @@ func GetExternalSubForClash(url string) ([]map[string]interface{}, error) {
 }
 
 func getExternalSub(url string, forClash bool) ([]map[string]interface{}, error) {
-	var err error
-	var result []map[string]interface{}
-
 	if len(url) == 0 {
 		return nil, common.NewError("no url")
 	}
+	return ParseExternalSub(GetExternalLink(url), forClash)
+}
 
-	data := GetExternalLink(url)
+// ParseExternalSub turns the decoded body of an external subscription into outbounds.
+func ParseExternalSub(data string, forClash bool) ([]map[string]interface{}, error) {
+	var err error
+	var result []map[string]interface{}
+
 	if len(data) == 0 {
 		return nil, common.NewError("no result")
 	}

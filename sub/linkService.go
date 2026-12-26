@@ -18,6 +18,17 @@ type Link struct {
 type LinkService struct {
 }
 
+// fetchSubs fetches the external subscriptions among links, all at once.
+func fetchSubs(links []Link) map[string]string {
+	var urls []string
+	for _, link := range links {
+		if link.Type == "sub" {
+			urls = append(urls, link.Uri)
+		}
+	}
+	return util.GetExternalLinks(urls)
+}
+
 func (s *LinkService) GetLinks(linkJson *json.RawMessage, types string, clientInfo string) []string {
 	links := []Link{}
 	var result []string
@@ -25,13 +36,15 @@ func (s *LinkService) GetLinks(linkJson *json.RawMessage, types string, clientIn
 	if err != nil {
 		return nil
 	}
+	subs := fetchSubs(links)
 	for _, link := range links {
 		switch link.Type {
 		case "external":
 			result = append(result, link.Uri)
 		case "sub":
-			subLinks := util.GetExternalLink(link.Uri)
-			result = append(result, strings.Split(subLinks, "\n")...)
+			if subLinks := subs[link.Uri]; subLinks != "" {
+				result = append(result, strings.Split(subLinks, "\n")...)
+			}
 		case "local":
 			if types == "all" {
 				result = append(result, s.addClientInfo(link.Uri, clientInfo))
@@ -59,12 +72,11 @@ func (s *LinkService) getExternalOutbounds(linkJson *json.RawMessage, forClash b
 	var outbounds []map[string]interface{}
 	var tags []string
 	parseOutbound := util.GetOutbound
-	parseSub := util.GetExternalSub
 	if forClash {
 		parseOutbound = util.GetOutboundForClash
-		parseSub = util.GetExternalSubForClash
 	}
 
+	subs := fetchSubs(links)
 	for _, link := range links {
 		switch link.Type {
 		case "external":
@@ -74,9 +86,9 @@ func (s *LinkService) getExternalOutbounds(linkJson *json.RawMessage, forClash b
 				tags = append(tags, tag)
 			}
 		case "sub":
-			subOutbounds, err := parseSub(link.Uri)
+			subOutbounds, err := util.ParseExternalSub(subs[link.Uri], forClash)
 			if err != nil {
-				logger.Warning("sub: Error getting external sub:", err)
+				logger.Warningf("sub: Error getting external sub %s: %v", link.Uri, err)
 				continue
 			}
 			for _, outbound := range subOutbounds {
