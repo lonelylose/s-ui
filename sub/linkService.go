@@ -29,6 +29,33 @@ func fetchSubs(links []Link) map[string]string {
 	return util.GetExternalLinks(urls)
 }
 
+// maxOutboundDepth is the number of levels an external outbound may nest. The
+// deepest shape handled here, an XHTTP transport carrying Xray download
+// settings, uses half of that. Both the JSON and the Clash subscription are
+// written indented, so every level adds to every line below it -- a provider
+// that nested one value thousands of levels deep made tens of kilobytes grow
+// into hundreds of megabytes, and the process ran out of memory.
+const maxOutboundDepth = 16
+
+// nestsWithin reports whether every value in v is at most depth levels down.
+func nestsWithin(v interface{}, depth int) bool {
+	switch value := v.(type) {
+	case map[string]interface{}:
+		for _, item := range value {
+			if depth == 0 || !nestsWithin(item, depth-1) {
+				return false
+			}
+		}
+	case []interface{}:
+		for _, item := range value {
+			if depth == 0 || !nestsWithin(item, depth-1) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (s *LinkService) GetLinks(linkJson *json.RawMessage, types string, clientInfo string) []string {
 	links := []Link{}
 	var result []string
@@ -81,21 +108,29 @@ func (s *LinkService) getExternalOutbounds(linkJson *json.RawMessage, forClash b
 		switch link.Type {
 		case "external":
 			outbound, tag, err := parseOutbound(link.Uri, 0)
-			if err == nil && outbound != nil && len(tag) > 0 {
+			if err == nil && outbound != nil && len(tag) > 0 && nestsWithin(*outbound, maxOutboundDepth) {
 				outbounds = append(outbounds, *outbound)
 				tags = append(tags, tag)
 			}
 		case "sub":
-			subOutbounds, err := util.ParseExternalSub(subs[link.Uri], forClash)
+			subOutbounds, err := util.ParseExternalSub(link.Uri, subs[link.Uri], forClash)
 			if err != nil {
 				logger.Warningf("sub: Error getting external sub %s: %v", link.Uri, err)
 				continue
 			}
+			tooDeep := 0
 			for _, outbound := range subOutbounds {
+				if !nestsWithin(outbound, maxOutboundDepth) {
+					tooDeep++
+					continue
+				}
 				if tag, _ := outbound["tag"].(string); len(tag) > 0 {
 					outbounds = append(outbounds, outbound)
 					tags = append(tags, tag)
 				}
+			}
+			if tooDeep > 0 {
+				logger.Warningf("sub: skipped %d external outbounds nested deeper than %d levels", tooDeep, maxOutboundDepth)
 			}
 		}
 	}

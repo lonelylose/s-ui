@@ -99,7 +99,7 @@ func (f *externalFetcher) get(urls []string) map[string]string {
 // answer -- s-ui itself sends 400 for a client that is disabled or deleted -- so
 // it empties the source instead of keeping withdrawn nodes alive.
 func (f *externalFetcher) fetch(url string) (string, error) {
-	response, err := externalClient.Get(url)
+	response, err := getExternal(url)
 	if err != nil {
 		return "", err
 	}

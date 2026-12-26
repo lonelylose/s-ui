@@ -2,7 +2,7 @@
 
 Every change this fork makes to upstream files. Before each upstream sync, check that every entry still applies. Once upstream merges an entry, delete it here.
 
-Base: upstream tag `v1.6.10` (merged 2026-12-06; before that `v1.6.9`, `v1.6.8`, `v1.6.6`). Branch: `hardened` (pushed as `main`). First release: `v1.6.6.1` (2026-10-30).
+Base: upstream tag `v1.7.0` (merged 2026-12-26; before that `v1.6.10`, `v1.6.9`, `v1.6.8`, `v1.6.6`). Branch: `hardened` (pushed as `main`). First release: `v1.6.6.1` (2026-10-30).
 
 | ID | Upstream files | What and why | Status | Upstream PR |
 | :--- | :--- | :--- | :--- | :--- |
@@ -14,7 +14,7 @@ Base: upstream tag `v1.6.10` (merged 2026-12-06; before that `v1.6.9`, `v1.6.8`,
 | P8 | `install.sh`, `s-ui.sh` | `install.sh` installs `sui-update` to `/usr/local/sbin` and the release trust anchor to `/etc/s-ui/release-signers` (an existing one is kept). It also accepts `SUI_LOCAL_DIR` to install from local release files; there a missing `SHA256SUMS` counts as "none published", while a download keeps upstream's fail-closed `fetch_sums` (only a 404 skips verification). The menu's update and custom-version entries call `sui-update` when it is installed, else upstream's `run_installer`. | Done (fork-specific) | No |
 | P6 | `cmd/migration/main.go`, `cmd/migration/main_test.go` | `parseVersion` reads only the first three components, so the four-part fork version `1.6.6.1` compares as `1.6.6`. | Done | Low priority |
 | P7 | `cmd/migration/main.go`, `cmd/migration/migrate_db_test.go` | Fixes a missing `version` row (left by a settings reset before 1.6.1). With that row gone, upstream replays the pre-1.2 migration, which drops inbounds, outbounds and endpoints and rebuilds them from a leftover `bin/config.json`. The fork now only replays it when those tables hold no data. | Done | Not yet |
-| P9 | `util/subFetch.go`, `util/subToJson.go`, `sub/linkService.go`, `go.mod`, `util/subFetch_test.go`, `sub/external_timeout_test.go` | External subscriptions of a client are fetched in parallel and share one 4 s wait; upstream (checked up to 1.7.0) fetches them one after the other with 10 s each, so a few dead sources outlast the client app's own timeout and it gets nothing. A source that times out or answers 5xx is replaced by its last good answer (in memory, up to 24 h), or left out. A 4xx empties the source. When merging 1.7.0: `fetch` must call upstream's `getExternal` instead of `externalClient.Get`, to keep its non-public address check. | Done | Upstreamable |
+| P9 | `util/subFetch.go`, `util/subToJson.go`, `sub/linkService.go`, `util/subFetch_test.go`, `sub/external_timeout_test.go` | External subscriptions of a client are fetched in parallel and share one 4 s wait; upstream (checked up to 1.7.0) fetches them one after the other with 10 s each, so a few dead sources outlast the client app's own timeout and it gets nothing. A source that times out or answers 5xx is replaced by its last good answer (in memory, up to 24 h), or left out. A 4xx empties the source. `fetch` goes through upstream's `getExternal`, which refuses non-public addresses; keep it that way. | Done | Upstreamable |
 
 Fork-only files (never conflict with upstream): `docs/fork/`, `packaging/hardened/`, `.github/workflows/fork-*.yml`, `.gitattributes`, `service/fork_*_test.go`, `database/fork_*_test.go`.
 
@@ -84,3 +84,21 @@ The daily sync merged v1.6.10 cleanly and opened PR #2 (`sync/v1.6.10`). Upstrea
 - P2 still applies. `clearUnusableTLS` opens the uploaded temp DB, which is independent of P2's scratch path. For a fork node running as `s-ui`, it clears paths the service cannot read, such as `/root/...`, instead of locking the panel out.
 - P4 and P8 (`s-ui.sh`): the merge keeps the fork's `svc_*` wrappers. Upstream's change only replaces the single 2 s status check with `wait_status`.
 - Database: no new migration step.
+
+## Upstream sync v1.6.10 -> v1.7.0 (2026-12-26)
+
+Merged by hand on `ci/sync-v1.7.0`, covering v1.6.11 and v1.6.12 too. The daily sync has no runs after 2026-12-06; the cause is not known yet.
+
+Conflicts:
+- `s-ui.sh` (`set_setting`): upstream's argument array and new prompts, called through `sui_cli` (P4).
+- `service/setting.go`: imports only. P3's load check and upstream's `SetWebCert` are separate paths.
+- `sub/linkService.go`, `util/subToJson.go` (P9): upstream's limits on nesting, outbound count and node types are kept. `ParseExternalSub` takes the URL because upstream's new warnings log it.
+- `go.mod`: upstream's versions. Go 1.27.5, sing-box v1.14.10.
+
+What to check on a node before rolling out:
+- Database: `to1_7_0` moves route rules, DNS servers and DNS rules out of the stored config into their own tables. An older binary does not read those tables, so going back needs the pre-update database. `sui-update` restores it when an update fails; a later manual downgrade has to do the same.
+- Database: `to1_6_12` gives `api` services without a secret a random one, and deletes `ccm`/`ocm` services.
+- External subscriptions whose host name resolves to a private, loopback or 100.64.0.0/10 address are now refused. An IP address written in the URL still works.
+- `X-Forwarded-*` is believed from loopback only by default. A reverse proxy on another host must be added to `trustedProxies`.
+
+The full Go tests pass on linux/amd64 with go1.27.5, also under the race detector with `-short`. The packaging smoke test and a release build have not been run on this merge.
