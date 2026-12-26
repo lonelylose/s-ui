@@ -87,7 +87,7 @@ The daily sync merged v1.6.10 cleanly and opened PR #2 (`sync/v1.6.10`). Upstrea
 
 ## Upstream sync v1.6.10 -> v1.7.0 (2026-12-26)
 
-Merged by hand on `ci/sync-v1.7.0`, covering v1.6.11 and v1.6.12 too. The daily sync has no runs after 2026-12-06; the cause is not known yet.
+Merged by hand on `ci/sync-v1.7.0`, covering v1.6.11 and v1.6.12 too. The daily sync did not run between 2026-12-06 and 2026-12-26 because GitHub had disabled workflows on this fork; the notice and the button to re-enable them are on the Actions page, while the API kept reporting `active`.
 
 Conflicts:
 - `s-ui.sh` (`set_setting`): upstream's argument array and new prompts, called through `sui_cli` (P4).
@@ -101,4 +101,6 @@ What to check on a node before rolling out:
 - External subscriptions whose host name resolves to a private, loopback or 100.64.0.0/10 address are now refused. An IP address written in the URL still works.
 - `X-Forwarded-*` is believed from loopback only by default. A reverse proxy on another host must be added to `trustedProxies`.
 
-The full Go tests pass on linux/amd64 with go1.27.5, also under the race detector with `-short`. The packaging smoke test and a release build have not been run on this merge.
+The full Go tests pass on linux/amd64 with go1.27.5, also under the race detector with `-short`. A release build has not been run on this merge.
+
+The first Fork CI run (51930686002) failed in the smoke test: `sui-update` stopped with exit code 141 after the signature check, before changing anything. Its `sui_version` let `awk` exit at the first match, so `sui -v` could die of SIGPIPE while still printing. The race is older than this sync and is also in the `sui-update` that v1.6.10.1 installed on nodes; if an update stops there with 141, run it again.

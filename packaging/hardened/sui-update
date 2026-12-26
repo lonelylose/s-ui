@@ -87,7 +87,9 @@ arch() {
     esac
 }
 
-sui_version() { "$1" -v 2>/dev/null | awk '/^S-UI Panel/ { print $NF; exit }'; }
+# awk reads to the end: leaving early kills a binary that is still printing with
+# SIGPIPE, which pipefail turns into a failed update.
+sui_version() { "$1" -v 2>/dev/null | awk '/^S-UI Panel/ && !seen++ { print $NF }'; }
 
 exec 9>/run/sui-update.lock
 flock -n 9 || die "another sui-update is running"
